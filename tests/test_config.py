@@ -17,8 +17,15 @@ class ConfigTests(unittest.TestCase):
     def test_minimal_environment_loads(self):
         cfg = make_config(self.tmpdir)
         self.assertEqual(cfg.oci_region, "eu-frankfurt-1")
-        self.assertEqual(cfg.auth_user, "javier")
         self.assertEqual(cfg.port, 8080)
+        self.assertEqual(cfg.oidc_issuer, "https://idcs.example.test")
+        self.assertEqual(cfg.oidc_client_id, "oci-secrets-test-client")
+        self.assertEqual(
+            cfg.oidc_allowed_users, ["pr-fra-usr-dionis", "javi@legido.com"]
+        )
+        self.assertIsNone(cfg.oidc_client_secret)
+        self.assertEqual(cfg.oidc_scopes, "openid profile email")
+        self.assertEqual(cfg.oidc_token_auth_method, "auto")
         self.assertEqual(cfg.max_upload_bytes, 4096)
         self.assertFalse(cfg.cookie_secure)
         self.assertIsNone(cfg.k8s_mirror_namespace)
@@ -26,8 +33,11 @@ class ConfigTests(unittest.TestCase):
 
     def test_each_required_variable_is_reported_by_name_only(self):
         required = [
-            "AUTH_PASSWORD_HASH",
             "SESSION_SECRET",
+            "OIDC_ISSUER",
+            "OIDC_CLIENT_ID",
+            "OIDC_REDIRECT_URI",
+            "OIDC_ALLOWED_USERS",
             "OCI_KEY_FILE",
             "OCI_TENANCY_OCID",
             "OCI_USER_OCID",
@@ -45,13 +55,20 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn(key, str(ctx.exception))
                 self.assertNotIn("BEGIN PRIVATE KEY", str(ctx.exception))
 
-    def test_bad_hash_does_not_echo_value(self):
+    def test_bad_oidc_allowed_users_and_token_method_rejected(self):
         env = base_env(self.tmpdir)
-        env["AUTH_PASSWORD_HASH"] = "NOT-A-HASH-SECRET-VALUE"
+        env["OIDC_ALLOWED_USERS"] = " , "
         with self.assertRaises(ConfigError) as ctx:
             load_config(env)
-        self.assertIn("AUTH_PASSWORD_HASH", str(ctx.exception))
-        self.assertNotIn("NOT-A-HASH-SECRET-VALUE", str(ctx.exception))
+        self.assertIn("OIDC_ALLOWED_USERS", str(ctx.exception))
+        env = base_env(self.tmpdir)
+        env["OIDC_TOKEN_AUTH_METHOD"] = "weird"
+        with self.assertRaises(ConfigError):
+            load_config(env)
+        env = base_env(self.tmpdir)
+        env["OIDC_ALGORITHMS"] = "none"
+        with self.assertRaises(ConfigError):
+            load_config(env)
 
     def test_short_session_secret_rejected(self):
         env = base_env(self.tmpdir)

@@ -9,12 +9,20 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from oci_secrets.auth import csrf_token, parse_session
+from oci_secrets.auth import csrf_token, parse_oauth_state, parse_session, pkce_challenge
 from oci_secrets.k8s import KubeError
 from oci_secrets.mirror import Mirror
+from oci_secrets.oidc import OidcError
 from oci_secrets.vault import SecretInfo, VaultError
-from oci_secrets.web import App, COOKIE_NAME, Request, make_server, parse_multipart_for_tests
-from tests.fakes import PASSWORD, FakeVault, RecordingKube, make_config
+from oci_secrets.web import (
+    App,
+    COOKIE_NAME,
+    OAUTH_COOKIE_NAME,
+    Request,
+    make_server,
+    parse_multipart_for_tests,
+)
+from tests.fakes import ALLOWED_USER, FakeOidc, FakeVault, RecordingKube, make_config
 
 
 def build_request(
@@ -24,6 +32,7 @@ def build_request(
     fields=None,
     files=None,
     cookie=None,
+    cookies=None,
     csrf=None,
     ip="1.2.3.4",
     now=1_000_000.0,
@@ -53,6 +62,8 @@ def build_request(
             headers["content-type"] = content_type
     if cookie:
         headers["cookie"] = f"{COOKIE_NAME}={cookie}"
+    if cookies:
+        headers["cookie"] = "; ".join(f"{key}={value}" for key, value in cookies.items())
     return Request(
         method=method,
         path=parts.path or "/",
@@ -77,28 +88,56 @@ class WebTests(unittest.TestCase):
         self.mirror = Mirror(
             self.vault, self.kube, mirror_namespace="corp-oci-secrets", clock=lambda: 1_700_000_000
         )
-        self.app = App(self.config, self.vault, self.mirror)
+        self.oidc = FakeOidc()
+        self.app = App(self.config, self.vault, self.mirror, oidc=self.oidc)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     # helpers
-    def login(self, now=1_000_000.0, ip="1.2.3.4"):
-        response = self.app.handle(
+    def start_login(self, app=None, oidc=None, now=1_000_000.0, ip="1.2.3.4"):
+        app = app or self.app
+        oidc = oidc or app.oidc
+        response = app.handle(build_request("GET", "/auth/login", now=now, ip=ip))
+        self.assertEqual(response.status, 302, response.body[:200])
+        parsed_yarl = urllib.parse.urlsplit(response.headers["Location"])
+        query = urllib.parse.parse_qs(parsed_yarl.query)
+        state = query["state"][0]
+        cookie = response.headers["Set-Cookie"]
+        oauth_token = cookie.split(";", 1)[0].split("=", 1)[1]
+        parsed_state = parse_oauth_state(
+            app.config.session_secret, oauth_token, now=now
+        )
+        self.assertIsNotNone(parsed_state)
+        self.assertEqual(parsed_state.state, state)
+        return state, oauth_token, query
+
+    def callback(self, app, state, oauth_token, *, code="good-code", now=1_000_001.0, ip="1.2.3.4"):
+        return app.handle(
             build_request(
-                "POST",
-                "/login",
-                fields={"username": "javier", "password": PASSWORD},
+                "GET",
+                f"/auth/callback?code={urllib.parse.quote(code)}&state={urllib.parse.quote(state)}",
+                cookies={OAUTH_COOKIE_NAME: oauth_token},
                 now=now,
                 ip=ip,
             )
         )
-        self.assertEqual(response.status, 303, response.body[:200])
+
+    def login(self, now=1_000_000.0, ip="1.2.3.4", app=None):
+        app = app or self.app
+        state, oauth_token, _ = self.start_login(app=app, now=now, ip=ip)
+        response = self.callback(app, state, oauth_token, now=now + 1, ip=ip)
+        self.assertEqual(response.status, 303, response.body[:300])
         set_cookie = response.headers["Set-Cookie"]
-        token = set_cookie.split(";", 1)[0].split("=", 1)[1]
-        parsed = parse_session(self.config.session_secret, token, now=now)
+        if isinstance(set_cookie, (list, tuple)):
+            session_cookie = next(c for c in set_cookie if c.startswith(COOKIE_NAME + "="))
+        else:
+            session_cookie = set_cookie
+        token = session_cookie.split(";", 1)[0].split("=", 1)[1]
+        parsed = parse_session(app.config.session_secret, token, now=now + 1)
         self.assertIsNotNone(parsed)
-        csrf = csrf_token(self.config.session_secret, parsed[1])
+        self.assertEqual(parsed.identity, "javi@legido.com")
+        csrf = csrf_token(app.config.session_secret, parsed.nonce)
         return token, csrf
 
     def seed(self, name, data, description=""):
@@ -134,82 +173,85 @@ class WebTests(unittest.TestCase):
         response = self.get("/secrets/pr-sec-x")
         self.assertEqual(response.status, 303)
 
-    def test_login_page_and_wrong_password_rate_limit(self):
+    def test_login_page_has_no_password_form_and_starts_oidc(self):
         page = self.get("/login")
         self.assertEqual(page.status, 200)
         self.assertIn(b"viewport", page.body)
+        self.assertIn(b"Sign in with Oracle", page.body)
+        self.assertIn(b"/auth/login", page.body)
+        self.assertNotIn(b'type="password"', page.body)
+        self.assertNotIn(b'name="password"', page.body)
+        state, oauth_token, query = self.start_login()
+        parsed_state = parse_oauth_state(
+            self.config.session_secret, oauth_token, now=1_000_000.0
+        )
+        self.assertIsNotNone(parsed_state)
+        self.assertEqual(self.oidc.last_state, state)
+        self.assertEqual(self.oidc.last_nonce, parsed_state.nonce)
+        self.assertEqual(self.oidc.last_challenge, pkce_challenge(parsed_state.code_verifier))
+        cookie_header = self.app.handle(
+            build_request("GET", "/auth/login", now=1_000_001.0)
+        ).headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie_header)
+        self.assertIn("SameSite=Lax", cookie_header)
+        self.assertIn("Path=/auth", cookie_header)
+
+    def test_oidc_callback_errors_are_refused(self):
+        # Missing state cookie
+        response = self.app.handle(build_request("GET", "/auth/callback?code=x&state=y"))
+        self.assertEqual(response.status, 400)
+        state, oauth_token, _ = self.start_login()
+        # State mismatch
+        response = self.callback(self.app, state + "x", oauth_token)
+        self.assertEqual(response.status, 400)
+        # Provider error
         response = self.app.handle(
             build_request(
-                "POST",
-                "/login",
-                fields={"username": "javier", "password": "wrong"},
-                now=1_000_000.0,
-                ip="9.9.9.9",
+                "GET",
+                "/auth/callback?error=access_denied&state=" + state,
+                cookies={OAUTH_COOKIE_NAME: oauth_token},
             )
         )
         self.assertEqual(response.status, 401)
-        self.assertNotIn("Set-Cookie", response.headers)
-        self.assertIn(b"Incorrect username or password", response.body)
-        for _ in range(2):
-            self.app.handle(
-                build_request(
-                    "POST",
-                    "/login",
-                    fields={"username": "javier", "password": "wrong"},
-                    now=1_000_000.0,
-                    ip="9.9.9.9",
-                )
-            )
-        blocked = self.app.handle(
-            build_request(
-                "POST",
-                "/login",
-                fields={"username": "javier", "password": PASSWORD},
-                now=1_000_000.0,
-                ip="9.9.9.9",
-            )
+        # Bad code / token exchange failure
+        response = self.callback(self.app, state, oauth_token, code="bad-code")
+        self.assertEqual(response.status, 502)
+        # Identity not in allowlist
+        denied = FakeOidc(
+            claims={
+                "sub": "other",
+                "email": "someone@example.com",
+                "user_name": "not-allowed",
+            }
         )
-        self.assertEqual(blocked.status, 429)
-        # Window passes
-        ok = self.app.handle(
-            build_request(
-                "POST",
-                "/login",
-                fields={"username": "javier", "password": PASSWORD},
-                now=1_000_400.0,
-                ip="9.9.9.9",
-            )
-        )
-        self.assertEqual(ok.status, 303)
+        denied_app = App(self.config, self.vault, self.mirror, oidc=denied)
+        state2, oauth2, _ = self.start_login(app=denied_app, oidc=denied)
+        response = self.callback(denied_app, state2, oauth2)
+        self.assertEqual(response.status, 403)
+        # Provider network/start failure
+        broken = FakeOidc(start_error=OidcError("ProviderUnreachable"))
+        broken_app = App(self.config, self.vault, self.mirror, oidc=broken)
+        response = broken_app.handle(build_request("GET", "/auth/login"))
+        self.assertEqual(response.status, 502)
 
-    def test_login_cookie_attributes_and_secure_flag(self):
-        token, _ = self.login()
-        response = self.app.handle(
-            build_request(
-                "POST",
-                "/login",
-                fields={"username": "javier", "password": PASSWORD},
-                now=1_000_000.0,
-                ip="2.2.2.2",
-            )
-        )
-        cookie = response.headers["Set-Cookie"]
-        self.assertIn("HttpOnly", cookie)
-        self.assertIn("SameSite=Lax", cookie)
-        self.assertNotIn("Secure", cookie)
-        self.assertIsNotNone(token)
+    def test_session_cookie_attributes_and_secure_flag(self):
+        state, oauth_token, _ = self.start_login()
+        response = self.callback(self.app, state, oauth_token)
+        cookies = response.headers["Set-Cookie"]
+        self.assertIsInstance(cookies, list)
+        session_cookie = next(c for c in cookies if c.startswith(COOKIE_NAME + "="))
+        self.assertIn("HttpOnly", session_cookie)
+        self.assertIn("SameSite=Lax", session_cookie)
+        self.assertNotIn("Secure", session_cookie)
+        self.assertTrue(any(c.startswith(OAUTH_COOKIE_NAME + "=") and "Max-Age=0" in c for c in cookies))
+
         secure_cfg = make_config(self.tmpdir, COOKIE_SECURE="true")
-        secure_app = App(secure_cfg, self.vault, self.mirror)
-        secure = secure_app.handle(
-            build_request(
-                "POST",
-                "/login",
-                fields={"username": "javier", "password": PASSWORD},
-                now=1_000_000.0,
-                ip="3.3.3.3",
-            )
-        )
-        self.assertIn("Secure", secure.headers["Set-Cookie"])
+        secure_oidc = FakeOidc()
+        secure_app = App(secure_cfg, self.vault, self.mirror, oidc=secure_oidc)
+        state2, oauth2, _ = self.start_login(app=secure_app, oidc=secure_oidc)
+        secure = self.callback(secure_app, state2, oauth2, now=1_000_002.0)
+        secure_cookies = secure.headers["Set-Cookie"]
+        self.assertTrue(all("Secure" in c for c in secure_cookies))
 
     def test_list_hides_values_and_create_text_roundtrip(self):
         self.seed("pr-sec-a", b"DO-NOT-SHOW-LIST")
@@ -217,6 +259,7 @@ class WebTests(unittest.TestCase):
         listing = self.get("/", cookie=token)
         self.assertEqual(listing.status, 200)
         self.assertIn(b"pr-sec-a", listing.body)
+        self.assertIn(b"javi@legido.com", listing.body)
         self.assertNotIn(b"DO-NOT-SHOW-LIST", listing.body)
 
         secret_text = "line1\nline2 & <tag>"
@@ -456,6 +499,12 @@ class WebTests(unittest.TestCase):
                 opener.open(base + "/", timeout=5)
             self.assertEqual(ctx.exception.code, 303)
             self.assertEqual(ctx.exception.headers["Location"], "/login")
+            with self.assertLogs("oci_secrets.web", level="INFO") as captured:
+                with self.assertRaises(urllib.error.HTTPError) as callback_ctx:
+                    opener.open(base + "/auth/callback?code=TOPSECRET-CODE&state=x", timeout=5)
+            self.assertEqual(callback_ctx.exception.code, 400)
+            for record in captured.records:
+                self.assertNotIn("TOPSECRET-CODE", record.getMessage())
         finally:
             server.shutdown()
             server.server_close()
