@@ -62,6 +62,8 @@ form.inline{display:inline}
 .secret-item{padding:.75rem .9rem;border-bottom:1px solid #e1e5ea;overflow-wrap:anywhere;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .secret-item:last-child{border-bottom:0}
 .secret-item a{font-weight:600;text-decoration:none}
+.secret-item.creating{background:#fff4d6}
+.secret-item.creating a{color:#7a4b00}
 #secretNoMatches{margin:0;border-radius:0}
 #loadingOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(246,247,249,.86);z-index:9999;font-size:1.15rem;font-weight:600;color:#1a1a1a;text-align:center;padding:1rem}
 .modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:10000;padding:1rem}
@@ -206,31 +208,37 @@ def delete_dialog(csrf: str) -> str:
         'var dlg=document.getElementById("deleteDialog");'
         'var form=document.getElementById("deleteForm");'
         'var text=document.getElementById("deleteDialogText");'
-        'var pending=null;'
-        'function openDelete(name){pending=name;text.textContent="Delete secret "+name+"?";dlg.hidden=false;}'
-        'function closeDelete(){dlg.hidden=true;pending=null;}'
         'var cancel=document.getElementById("deleteCancel");'
-        'if(cancel)cancel.addEventListener("click",closeDelete);'
         'var ok=document.getElementById("deleteOk");'
+        'var pending=null;'
+        'function setButtons(deleteMode){cancel.hidden=!deleteMode;ok.textContent="OK";}'
+        'function openMessage(msg){pending=null;text.textContent=msg;setButtons(false);dlg.hidden=false;}'
+        'function openDelete(name){pending=name;text.textContent="Delete secret "+name+"?";setButtons(true);dlg.hidden=false;}'
+        'function closeDelete(){dlg.hidden=true;pending=null;}'
+        'function requestDelete(name,state){state=(state||"ACTIVE").toUpperCase();'
+        'if(state!=="ACTIVE"){openMessage("Secret "+name+" is still being created/updated ("+state+"). Wait until it is active to delete.");}'
+        'else{openDelete(name);}}'
+        'if(cancel)cancel.addEventListener("click",closeDelete);'
         'if(ok)ok.addEventListener("click",function(){'
-        'if(!pending)return;form.action="/secrets/"+encodeURIComponent(pending)+"/delete";'
+        'if(!pending){closeDelete();return;}'
+        'form.action="/secrets/"+encodeURIComponent(pending)+"/delete";'
         'var lo=document.getElementById("loadingOverlay");if(lo)lo.hidden=false;form.submit();});'
         'var btn=document.getElementById("deleteSecretBtn");'
-        'if(btn)btn.addEventListener("click",function(){openDelete(btn.getAttribute("data-delete-secret")||"");});'
+        'if(btn)btn.addEventListener("click",function(){requestDelete(btn.getAttribute("data-delete-secret")||"",btn.getAttribute("data-secret-state")||"ACTIVE");});'
         'var items=document.querySelectorAll(".secret-item[data-secret-name]");'
         'function bind(item){'
-        'var name=item.getAttribute("data-secret-name");var timer=null;var sx=0;var suppress=false;'
+        'var name=item.getAttribute("data-secret-name");var timer=null;var sx=0;var sy=0;var suppress=false;'
         'function clearPress(){if(timer){clearTimeout(timer);timer=null;}}'
-        'function open(){suppress=true;clearPress();openDelete(name);}'
-        'function start(x){sx=x;suppress=false;clearPress();timer=setTimeout(function(){timer=null;open();},600);}'
-        'function move(x,e){if(timer&&Math.abs(x-sx)>10){clearPress();}'
-        'if(x-sx<-60){if(e&&e.cancelable&&e.preventDefault)e.preventDefault();open();}}'
+        'function open(){suppress=true;clearPress();requestDelete(name,item.getAttribute("data-state")||"ACTIVE");}'
+        'function start(x,y){sx=x;sy=y;suppress=false;clearPress();timer=setTimeout(function(){timer=null;open();},600);}'
+        'function move(x,y,e){if(timer&&(Math.abs(x-sx)>10||Math.abs(y-sy)>10)){clearPress();}'
+        'if(x-sx<-60&&Math.abs(y-sy)<50){if(e&&e.cancelable&&e.preventDefault)e.preventDefault();open();}}'
         'function end(){clearPress();setTimeout(function(){suppress=false;},250);}'
-        'item.addEventListener("touchstart",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;start(t.clientX);},{passive:true});'
-        'item.addEventListener("touchmove",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;move(t.clientX,e);},{passive:false});'
+        'item.addEventListener("touchstart",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;start(t.clientX,t.clientY);},{passive:true});'
+        'item.addEventListener("touchmove",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;move(t.clientX,t.clientY,e);},{passive:false});'
         'item.addEventListener("touchend",end);item.addEventListener("touchcancel",end);'
-        'item.addEventListener("mousedown",function(e){start(e.clientX);});'
-        'item.addEventListener("mousemove",function(e){if(timer)move(e.clientX,e);});'
+        'item.addEventListener("mousedown",function(e){start(e.clientX,e.clientY);});'
+        'item.addEventListener("mousemove",function(e){if(timer)move(e.clientX,e.clientY,e);});'
         'item.addEventListener("mouseup",end);item.addEventListener("mouseleave",end);'
         'item.addEventListener("contextmenu",function(e){e.preventDefault();open();});'
         'var a=item.querySelector("a");'
@@ -345,6 +353,8 @@ class App:
                 identity=identity,
             )
         if exc.status == 409:
+            if code == "IncorrectState":
+                return self._error(409, "Still creating", "The secret is still being created or changing state; wait until it is active and try again.", csrf=csrf, identity=identity)
             return self._error(409, "Conflict", "The vault refused the change: a conflict exists.", csrf=csrf, identity=identity)
         if exc.status == 400:
             return self._error(400, "Rejected", "The vault rejected the request.", csrf=csrf, identity=identity)
@@ -414,9 +424,11 @@ class App:
         rows = []
         for item in secrets:
             quoted = urllib.parse.quote(item.name, safe="")
+            state = str(item.lifecycle_state or "ACTIVE").upper()
+            creating = " creating" if state != "ACTIVE" else ""
             rows.append(
-                f'<div class="secret-item" data-secret-name="{esc(item.name)}" '
-                f'data-filter="{esc(item.name.casefold())}">'
+                f'<div class="secret-item{creating}" data-secret-name="{esc(item.name)}" '
+                f'data-state="{esc(state)}" data-filter="{esc(item.name.casefold())}">'
                 f'<a href="/secrets/{quoted}">{esc(item.name)}</a></div>'
             )
         inner += (
@@ -452,6 +464,15 @@ class App:
             inner += delete_dialog(csrf)
         else:
             inner += '<div class="card">No secrets in this vault.</div>'
+        inner += (
+            '<script>(function(){var sy=null,sx=0,reloaded=false;'
+            'document.addEventListener("touchstart",function(e){if(e.touches.length!==1)return;'
+            'sy=e.touches[0].clientY;sx=e.touches[0].clientX;},{passive:true});'
+            'document.addEventListener("touchmove",function(e){if(reloaded||sy===null||e.touches.length!==1)return;'
+            'var dy=sy-e.touches[0].clientY;var dx=Math.abs(e.touches[0].clientX-sx);'
+            'if(dy>80&&dx<60){reloaded=true;var lo=document.getElementById("loadingOverlay");'
+            'if(lo)lo.hidden=false;window.location.reload();}},{passive:true});})();</script>'
+        )
         return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=identity))
 
     def _new_page(self, csrf: str, identity: str) -> Response:
@@ -520,7 +541,8 @@ class App:
             '<label>or upload a file<input type="file" name="file"></label>'
             '<button type="submit">Save new version</button></form></div>'
             '<h2>Delete secret</h2><div class="card">'
-            f'<button type="button" class="danger" id="deleteSecretBtn" data-delete-secret="{esc(name)}">Delete secret</button>'
+            f'<button type="button" class="danger" id="deleteSecretBtn" data-delete-secret="{esc(name)}" '
+            f'data-secret-state="{esc(str(info.lifecycle_state or "ACTIVE").upper())}">Delete secret</button>'
             '</div>'
         )
         statuses = self.mirror.status_for(name)

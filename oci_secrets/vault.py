@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional, Tuple
@@ -300,14 +301,24 @@ class OciVaultClient(VaultClient):
         return info
 
     def delete_secret(self, secret_id: str) -> None:
-        """Schedule secret deletion (OCI requires a retention window; 2 days used)."""
-        try:
-            details = self._models.ScheduleSecretDeletionDetails(
-                time_of_deletion=datetime.now(timezone.utc) + timedelta(days=2)
-            )
-            self._vaults.schedule_secret_deletion(secret_id, details)
-        except Exception as exc:  # noqa: BLE001
-            raise self._wrap(exc) from None
+        """Schedule secret deletion (2-day retention); retry briefly while CREATING."""
+        last_error: Optional[VaultError] = None
+        for attempt in range(31):
+            try:
+                details = self._models.ScheduleSecretDeletionDetails(
+                    time_of_deletion=datetime.now(timezone.utc) + timedelta(days=2)
+                )
+                self._vaults.schedule_secret_deletion(secret_id, details)
+                return
+            except Exception as exc:  # noqa: BLE001
+                wrapped = self._wrap(exc)
+                last_error = wrapped
+                # a just-created secret is briefly CREATING; OCI rejects deletion until ACTIVE
+                if wrapped.status == 409 and wrapped.code == "IncorrectState" and attempt < 30:
+                    time.sleep(1)
+                    continue
+                raise wrapped from None
+        raise last_error or VaultError(None, "DeleteFailed")
 
     def add_version(self, secret_id: str, data: bytes) -> int:
         encoded = base64.b64encode(data).decode("ascii")

@@ -480,6 +480,37 @@ class WebTests(unittest.TestCase):
         self.assertIn(b'id="deleteOk"', listing.body)
         self.assertIn(b'id="deleteCancel"', listing.body)
 
+    def test_creating_secret_marked_and_swipe_up_refresh_present(self):
+        self.vault.list_secrets = lambda: [
+            SecretInfo(
+                id="ocid1.vaultsecret.test.creating",
+                name="pr-sec-creating",
+                description="",
+                lifecycle_state="CREATING",
+                current_version_number=None,
+                time_created="2026-12-25T00:00:00Z",
+            )
+        ]
+        token, _ = self.login()
+        listing = self.get("/", cookie=token)
+        self.assertEqual(listing.status, 200)
+        self.assertIn(b'class="secret-item creating"', listing.body)
+        self.assertIn(b'data-state="CREATING"', listing.body)
+        self.assertIn(b"window.location.reload()", listing.body)
+        self.assertIn(b"Wait until it is active to delete", listing.body)
+        self.vault.get_secret = lambda name: SecretInfo(
+            id="ocid1.vaultsecret.test.creating",
+            name="pr-sec-creating",
+            description="",
+            lifecycle_state="CREATING",
+            current_version_number=None,
+            time_created="2026-12-25T00:00:00Z",
+        )
+        self.vault.list_versions = lambda secret_id: []
+        detail = self.get("/secrets/pr-sec-creating", cookie=token)
+        self.assertEqual(detail.status, 200)
+        self.assertIn(b'data-secret-state="CREATING"', detail.body)
+
     def test_delete_requires_csrf(self):
         self.seed("pr-sec-csrf", b"x")
         token, _ = self.login()

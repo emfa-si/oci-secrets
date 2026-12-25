@@ -66,6 +66,9 @@ class FakeVaultsClient:
     def schedule_secret_deletion(self, secret_id, details):
         self._maybe_fail()
         self.calls.append(("schedule_secret_deletion", secret_id, details))
+        if getattr(self, "schedule_failures", 0) > 0:
+            self.schedule_failures -= 1
+            raise FakeServiceError(409, "IncorrectState")
         self.scheduled = (secret_id, details)
         item = self.items[secret_id]
         item.lifecycle_state = "SCHEDULING_DELETION"
@@ -272,7 +275,25 @@ class OciVaultClientTests(unittest.TestCase):
         self.assertGreater(delta.total_seconds(), 24 * 3600)
         self.assertEqual(vaults.items[info.id].lifecycle_state, "SCHEDULING_DELETION")
 
-    def test_add_version_and_values(self):
+    def delete_secret(self, secret_id: str) -> None:
+        """Schedule secret deletion (2-day retention); retry briefly while CREATING."""
+        last_error: Optional[VaultError] = None
+        for attempt in range(31):
+            try:
+                details = self._models.ScheduleSecretDeletionDetails(
+                    time_of_deletion=datetime.now(timezone.utc) + timedelta(days=2)
+                )
+                self._vaults.schedule_secret_deletion(secret_id, details)
+                return
+            except Exception as exc:  # noqa: BLE001
+                wrapped = self._wrap(exc)
+                last_error = wrapped
+                # a just-created secret is briefly CREATING; OCI rejects deletion until ACTIVE
+                if wrapped.status == 409 and wrapped.code == "IncorrectState" and attempt < 30:
+                    time.sleep(1)
+                    continue
+                raise wrapped from None
+        raise last_error or VaultError(None, "DeleteFailed")
         client, vaults, secrets = make_client()
         first = b"old value\n"
         second = b"new value with \xff binary"
