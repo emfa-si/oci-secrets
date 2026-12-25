@@ -65,7 +65,7 @@ form.inline{display:inline}
 .secret-item.creating{background:#fff4d6}
 .secret-item.creating a{color:#7a4b00}
 #secretNoMatches{margin:0;border-radius:0}
-#loadingOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(246,247,249,.86);z-index:9999;font-size:1.15rem;font-weight:600;color:#1a1a1a;text-align:center;padding:1rem}
+#loadingOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(246,247,249,.86);z-index:10001;font-size:1.15rem;font-weight:600;color:#1a1a1a;text-align:center;padding:1rem}
 .modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:10000;padding:1rem}
 .modal-card{background:#fff;border-radius:10px;padding:1.2rem;max-width:22rem;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.25)}
 .modal-card p{margin:0 0 .5rem;font-weight:600;overflow-wrap:anywhere}
@@ -222,8 +222,9 @@ def delete_dialog(csrf: str) -> str:
         'if(ok)ok.addEventListener("click",function(){'
         'if(!pending){closeDelete();return;}'
         'form.action="/secrets/"+encodeURIComponent(pending)+"/delete";'
+        'dlg.hidden=true;'
         'var lo=document.getElementById("loadingOverlay");if(lo)lo.hidden=false;'
-        'setTimeout(function(){form.submit();},80);});'
+        'setTimeout(function(){form.submit();},120);});'
         'var btn=document.getElementById("deleteSecretBtn");'
         'if(btn)btn.addEventListener("click",function(){requestDelete(btn.getAttribute("data-delete-secret")||"",btn.getAttribute("data-secret-state")||"ACTIVE");});'
         'var items=document.querySelectorAll(".secret-item[data-secret-name]");'

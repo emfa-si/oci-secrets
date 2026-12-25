@@ -479,8 +479,10 @@ class WebTests(unittest.TestCase):
         self.assertIn(b'id="deleteDialog"', listing.body)
         self.assertIn(b'id="deleteOk"', listing.body)
         self.assertIn(b'id="deleteCancel"', listing.body)
-        self.assertIn(b'setTimeout(function(){form.submit();},80)', listing.body)
+        self.assertIn(b'dlg.hidden=true;', listing.body)
+        self.assertIn(b'setTimeout(function(){form.submit();},120)', listing.body)
         self.assertIn(b'getElementById("loadingOverlay");if(lo)lo.hidden=false;setTimeout', listing.body)
+        self.assertIn(b'z-index:10001', listing.body)
 
     def test_creating_secret_marked_and_swipe_up_refresh_present(self):
         self.vault.list_secrets = lambda: [
