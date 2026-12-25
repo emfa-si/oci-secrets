@@ -103,16 +103,16 @@ class KubeClientTests(unittest.TestCase):
 
     def test_create_new_secret_sends_b64_and_labels(self):
         self.client.upsert_secret(
-            "corp-oci-secrets",
+            "corp-secrets",
             "pr-sec-a",
             {"value": b"PEM\r\nbytes"},
-            {"emfa.si/managed-by": "oci-secrets", "emfa.si/tier": "t1p"},
+            {"emfa.si/managed-by": "secrets", "emfa.si/tier": "t1p"},
             {"emfa.si/vault-secret": "pr-sec-a", "emfa.si/rotated-at": "2026-12-25"},
         )
         self.assertIn("pr-sec-a", self.state.secrets)
         stored = self.state.secrets["pr-sec-a"]
         self.assertEqual(stored["data"]["value"], "UEVNDQpieXRlcw==")
-        self.assertEqual(stored["metadata"]["labels"]["emfa.si/managed-by"], "oci-secrets")
+        self.assertEqual(stored["metadata"]["labels"]["emfa.si/managed-by"], "secrets")
         self.assertEqual(stored["metadata"]["labels"]["emfa.si/tier"], "t1p")
         self.assertEqual(stored["metadata"]["annotations"]["emfa.si/rotated-at"], "2026-12-25")
         self.assertEqual(self.state.requests[0][0], "GET")
@@ -125,19 +125,19 @@ class KubeClientTests(unittest.TestCase):
             "kind": "Secret",
             "metadata": {
                 "name": "pr-sec-a",
-                "namespace": "corp-oci-secrets",
+                "namespace": "corp-secrets",
                 "resourceVersion": "1",
-                "labels": {"emfa.si/managed-by": "oci-secrets", "keep": "yes"},
+                "labels": {"emfa.si/managed-by": "secrets", "keep": "yes"},
                 "annotations": {"old": "kept"},
             },
             "type": "Opaque",
             "data": {"other": "b2xk", "value": "b2xk"},
         }
         self.client.upsert_secret(
-            "corp-oci-secrets",
+            "corp-secrets",
             "pr-sec-a",
             {"value": b"new"},
-            {"emfa.si/managed-by": "oci-secrets", "emfa.si/tier": "t1p"},
+            {"emfa.si/managed-by": "secrets", "emfa.si/tier": "t1p"},
             {"emfa.si/rotated-at": "2026-12-25"},
         )
         stored = self.state.secrets["pr-sec-a"]
@@ -154,7 +154,7 @@ class KubeClientTests(unittest.TestCase):
             "kind": "Secret",
             "metadata": {
                 "name": "cert-manager-tls",
-                "namespace": "corp-oci-secrets",
+                "namespace": "corp-secrets",
                 "resourceVersion": "1",
                 "labels": {"not-ours": "1"},
             },
@@ -163,10 +163,10 @@ class KubeClientTests(unittest.TestCase):
         }
         with self.assertRaises(KubeConflict) as ctx:
             self.client.upsert_secret(
-                "corp-oci-secrets",
+                "corp-secrets",
                 "cert-manager-tls",
                 {"value": b"replace"},
-                {"emfa.si/managed-by": "oci-secrets"},
+                {"emfa.si/managed-by": "secrets"},
                 {},
             )
         self.assertEqual(ctx.exception.code, "UnmanagedSecret")
@@ -177,7 +177,7 @@ class KubeClientTests(unittest.TestCase):
     def test_http_error_maps_to_kube_error(self):
         self.state.fail_get = 500
         with self.assertRaises(KubeError) as ctx:
-            self.client.get_secret("corp-oci-secrets", "anything")
+            self.client.get_secret("corp-secrets", "anything")
         self.assertEqual(ctx.exception.status, 500)
 
     def test_missing_token_refuses(self):

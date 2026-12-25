@@ -24,9 +24,24 @@ IDENTITY_CLAIMS = ("email", "preferred_username", "user_name", "upn", "sub")
 
 
 class OidcError(Exception):
-    def __init__(self, code: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: Optional[int] = None,
+        provider_error: Optional[str] = None,
+    ) -> None:
         self.code = code
-        super().__init__(f"OIDC error: {code}")
+        self.status = status
+        safe = ""
+        if isinstance(provider_error, str):
+            safe = "".join(ch for ch in provider_error if ch.isalnum() or ch in "._-")[:64]
+        self.provider_error = safe or None
+        detail = code + (f":{self.provider_error}" if self.provider_error else "")
+        super().__init__(f"OIDC error: {detail}")
+
+    def safe_detail(self) -> str:
+        return self.code + (f":{self.provider_error}" if self.provider_error else "")
 
 
 class OidcIdentityNotAllowed(OidcError):
@@ -110,7 +125,7 @@ class OidcClient:
 
     def _fetch_json(self, url: str, *, timeout: Optional[int] = None) -> Any:
         request = urllib.request.Request(
-            url, headers={"Accept": "application/json", "User-Agent": "oci-secrets"}
+            url, headers={"Accept": "application/json", "User-Agent": "secrets"}
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout or self._timeout) as response:
@@ -133,15 +148,24 @@ class OidcClient:
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Accept": "application/json",
-                "User-Agent": "oci-secrets",
+                "User-Agent": "secrets",
                 **headers,
             },
         )
         try:
             with urllib.request.urlopen(request, timeout=self._timeout) as response:
                 raw = response.read(1024 * 1024 + 1)
-        except urllib.error.HTTPError:
-            raise OidcError("TokenExchangeFailed") from None
+        except urllib.error.HTTPError as exc:
+            provider_error = None
+            try:
+                parsed = json.loads(exc.read(8192).decode("utf-8"))
+                if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+                    provider_error = parsed["error"]
+            except Exception:  # noqa: BLE001 - optional diagnostic only
+                provider_error = None
+            raise OidcError(
+                "TokenExchangeFailed", status=exc.code, provider_error=provider_error
+            ) from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise OidcError("ProviderUnreachable") from None
         if len(raw) > 1024 * 1024:
@@ -223,33 +247,58 @@ class OidcClient:
         }
         return _with_query(metadata["authorization_endpoint"], params)
 
-    def _token_auth(self) -> tuple:
+    def _token_methods(self) -> List[str]:
         method = self._token_auth_method
         if method == "auto":
-            method = "basic" if self.client_secret else "none"
-        if method not in ("basic", "post", "none"):
+            methods = ["basic", "post"] if self.client_secret else ["none"]
+        elif method in ("basic", "post", "none"):
+            methods = [method]
+        else:
             raise OidcError("InvalidTokenAuthMethod")
-        if method == "basic" and not self.client_secret:
+        if "basic" in methods and not self.client_secret:
             raise OidcError("InvalidTokenAuthMethod")
-        return method
+        if "post" in methods and not self.client_secret:
+            raise OidcError("InvalidTokenAuthMethod")
+        return methods
 
     def exchange_code(self, code: str, code_verifier: str, nonce: str) -> Dict[str, Any]:
         metadata = self._metadata()
-        form = {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": self.redirect_uri,
-            "client_id": self.client_id,
-            "code_verifier": code_verifier,
-        }
-        headers: Dict[str, str] = {}
-        method = self._token_auth()
-        if method == "basic":
-            raw = f"{self.client_id}:{self.client_secret}".encode("utf-8")
-            headers["Authorization"] = "Basic " + base64.b64encode(raw).decode("ascii")
-        elif method == "post":
-            form["client_secret"] = self.client_secret or ""
-        response = self._post_form(metadata["token_endpoint"], form, headers)
+        methods = self._token_methods()
+        response = None
+        last_error: Optional[OidcError] = None
+        for index, method in enumerate(methods):
+            form = {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": self.redirect_uri,
+                "client_id": self.client_id,
+                "code_verifier": code_verifier,
+            }
+            headers: Dict[str, str] = {}
+            if method == "basic":
+                raw = f"{self.client_id}:{self.client_secret}".encode("utf-8")
+                headers["Authorization"] = "Basic " + base64.b64encode(raw).decode("ascii")
+            elif method == "post":
+                form["client_secret"] = self.client_secret or ""
+            try:
+                response = self._post_form(metadata["token_endpoint"], form, headers)
+                break
+            except OidcError as exc:
+                last_error = exc
+                can_retry = (
+                    index + 1 < len(methods)
+                    and exc.code == "TokenExchangeFailed"
+                    and (
+                        exc.status in (400, 401, 403)
+                        or exc.provider_error
+                        in ("invalid_client", "unauthorized_client", "invalid_request")
+                    )
+                )
+                if can_retry:
+                    continue
+                raise
+        if response is None:
+            raise last_error or OidcError("TokenExchangeFailed")
         if not isinstance(response, dict):
             raise OidcError("TokenExchangeFailed")
         id_token = response.get("id_token")
@@ -280,15 +329,27 @@ class OidcClient:
                 token,
                 key,
                 algorithms=self._algorithms,
-                audience=self.client_id,
-                issuer=metadata["issuer"],
-                options={"require": ["exp", "sub"], "verify_signature": True},
+                options={
+                    "require": ["exp", "sub"],
+                    "verify_signature": True,
+                    "verify_iss": False,
+                    "verify_aud": False,
+                },
                 leeway=60,
             )
         except Exception:  # noqa: BLE001 - any JWT failure is an auth failure
             raise OidcError("InvalidIdToken") from None
         if not isinstance(claims, dict):
             raise OidcError("InvalidIdToken")
+        token_issuer = claims.get("iss")
+        if not isinstance(token_issuer, str) or token_issuer.rstrip("/") != metadata[
+            "issuer"
+        ].rstrip("/"):
+            raise OidcError("InvalidIssuer")
+        token_aud = claims.get("aud")
+        audiences = [token_aud] if isinstance(token_aud, str) else token_aud
+        if not isinstance(audiences, list) or self.client_id not in audiences:
+            raise OidcError("InvalidAudience")
         token_nonce = claims.get("nonce")
         if not isinstance(token_nonce, str) or not hmac.compare_digest(
             token_nonce, expected_nonce

@@ -18,8 +18,8 @@ A small web console to list, write and read secrets in the PROD OCI Vault (`pr-v
 
 ## What does not live here
 
-- OCI API keys, OIDC client secrets or secret values; they are T1-P live objects in the cluster (`corp-oci-secrets-protected-oci`, `corp-oci-secrets-protected-oidc`) and are listed by name in `arch-k3s:docs/secrets-inventory.md`. The IdP OAuth app and IAM identity live in `emfasi-prod` and are created by Dionis per `emfa-si/tasks#60`.
-- The deployed Kubernetes manifests and hostname registry row; they belong in `arch-k3s:apps/corp-oci-secrets/` and `arch-k3s:docs/hostnames.md` and are proposed in the task linked from this repository.
+- OCI API keys, OIDC client secrets or secret values; they are T1-P live objects in the cluster (`corp-secrets-protected-oci`, `corp-secrets-protected-oidc`) and are listed by name in `arch-k3s:docs/secrets-inventory.md`. The IdP OAuth app and IAM identity live in `emfasi-prod` and are created by Dionis per `emfa-si/tasks#60`.
+- The deployed Kubernetes manifests and hostname registry row; they belong in `arch-k3s:apps/corp-secrets/` and `arch-k3s:docs/hostnames.md` and are proposed in the task linked from this repository.
 - The PROD OCI IAM user, group, policy and Terraform declaration; those live in `iac-oci-estate` and are created by the Dionis task.
 - The human password manager; [Vaultwarden](https://github.com/emfa-si/arch-k3s/blob/main/docs/vaultwarden.md) holds the founder's copy of record.
 
@@ -39,14 +39,14 @@ Any agent whose GitHub App installation holds write permission commits and merge
 
 OCI Vault content is always `BASE64` on the wire; the service encodes submitted bytes and decodes on read so a PEM round-trips byte-identically. Values are never logged, never echoed after a failed write and never included in an error page.
 
-When `K8S_MIRROR_NAMESPACE` is set, every saved secret is also upserted into a Kubernetes Secret in that namespace (same name, key `value`, labels `emfa.si/managed-by=oci-secrets`, annotations `emfa.si/vault-secret` and `emfa.si/rotated-at`). `K8S_SYNC_TARGETS` adds explicit mappings to other namespaces/keys. The mirror refuses to overwrite any Secret that does not carry the managed label and never deletes one; a mirror failure leaves the vault write in place and is shown on the secret page.
+When `K8S_MIRROR_NAMESPACE` is set, every saved secret is also upserted into a Kubernetes Secret in that namespace (same name, key `value`, labels `emfa.si/managed-by=secrets`, annotations `emfa.si/vault-secret` and `emfa.si/rotated-at`). `K8S_SYNC_TARGETS` adds explicit mappings to other namespaces/keys. The mirror refuses to overwrite any Secret that does not carry the managed label and never deletes one; a mirror failure leaves the vault write in place and is shown on the secret page.
 
 ## Prerequisites
 
 - Python 3.11+ (the image uses 3.12).
 - Network access to the PROD OCI Vault API (`oci.*.oraclecloud.com` on 443).
 - An OCI IAM user with an API key and a policy granting the Vault and secret-bundle rights in compartment `fra11-cmp-k3s`.
-- In k3s: namespace `corp-oci-secrets`, the two T1-P Secrets described below, and RBAC for the mirror namespace.
+- In k3s: namespace `corp-secrets`, the two T1-P Secrets described below, and RBAC for the mirror namespace.
 
 ## Quickstart
 
@@ -61,7 +61,7 @@ make test
 ```
 
 Open `http://127.0.0.1:8080/` locally; in the cluster it is served at
-`https://oci-secrets.private.emfa.si` (WireGuard only) through Traefik.
+`https://secrets.private.emfa.si` (WireGuard only) through Traefik.
 
 ## Environment
 
@@ -70,7 +70,7 @@ Open `http://127.0.0.1:8080/` locally; in the cluster it is served at
 | `OIDC_ISSUER` | yes | — | Oracle Identity Domain issuer URL. |
 | `OIDC_CLIENT_ID` | yes | — | OAuth client id registered in the Oracle Identity Domain. |
 | `OIDC_CLIENT_SECRET` | no | — | Set only for a confidential client; prefer a public PKCE client (no secret stored). |
-| `OIDC_REDIRECT_URI` | yes | — | `https://oci-secrets.private.emfa.si/auth/callback`. |
+| `OIDC_REDIRECT_URI` | yes | — | `https://secrets.private.emfa.si/auth/callback`. |
 | `OIDC_ALLOWED_USERS` | yes | — | Comma-separated allowlist matched against `email`, `preferred_username`, `user_name`, `upn` or `sub`. |
 | `OIDC_SCOPES` | no | `openid profile email` | Authorization request scopes. |
 | `OIDC_TOKEN_AUTH_METHOD` | no | `auto` | `auto`, `basic`, `post` or `none`. |
@@ -105,18 +105,18 @@ Open `http://127.0.0.1:8080/` locally; in the cluster it is served at
 
 ## Deployment shape (proposed)
 
-- Namespace `corp-oci-secrets` (domain `corp`), Pod Security restricted, default-deny network policy with DNS, internet egress excluding private ranges (OCI API), API-server egress 443/6443, and ingress only from Traefik.
-- Name `oci-secrets.private.emfa.si` in `arch-k3s:docs/hostnames.md`, `IngressRoute` carrying the `vpn-only` middleware and `TLSOption` `oci-secrets-mtls` (`RequireAndVerifyClientCert`), `Certificate` issued by `letsencrypt-dns`.
-- **Double control:** WireGuard (`vpn-only`) plus an mTLS client certificate verified against the existing Dionis Mobile CA. The CA certificate is public and lives in Secret `corp-oci-secrets-client-ca` (key `ca.crt`); the CA private key and the phone's `dionis-mobile-client-iphone` private key never enter the cluster or Git. The phone already holds that client identity for the Dionis mobile gateway.
+- Namespace `corp-secrets` (domain `corp`), Pod Security restricted, default-deny network policy with DNS, internet egress excluding private ranges (OCI API), API-server egress 443/6443, and ingress only from Traefik.
+- Name `secrets.private.emfa.si` in `arch-k3s:docs/hostnames.md`, `IngressRoute` carrying the `vpn-only` middleware and `TLSOption` `secrets-mtls` (`RequireAndVerifyClientCert`), `Certificate` issued by `letsencrypt-dns`.
+- **Double control:** WireGuard (`vpn-only`) plus an mTLS client certificate verified against the existing Dionis Mobile CA. The CA certificate is public and lives in Secret `corp-secrets-client-ca` (key `ca.crt`); the CA private key and the phone's `dionis-mobile-client-iphone` private key never enter the cluster or Git. The phone already holds that client identity for the Dionis mobile gateway.
 - Live T1-P Secrets, created by the operator, never committed:
-  - `corp-oci-secrets-protected-oidc`: `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_ALLOWED_USERS`, `SESSION_SECRET`, optional `OIDC_CLIENT_SECRET` and endpoint overrides. The OAuth app is an Oracle Identity Domain application owned by Dionis.
-  - `corp-oci-secrets-protected-oci`: `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_VAULT_OCID`, `OCI_COMPARTMENT_OCID`, `OCI_KEY_OCID`, and `key.pem` mounted at `/run/oci/key.pem` (the API private key).
-- Mirror RBAC: `ServiceAccount/oci-secrets` needs `get/list/create/update/patch` on `secrets` in `corp-oci-secrets` only for the mirror namespace; broader targets require an explicit RoleBinding per namespace.
+  - `corp-secrets-protected-oidc`: `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_ALLOWED_USERS`, `SESSION_SECRET`, optional `OIDC_CLIENT_SECRET` and endpoint overrides. The OAuth app is an Oracle Identity Domain application owned by Dionis.
+  - `corp-secrets-protected-oci`: `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_VAULT_OCID`, `OCI_COMPARTMENT_OCID`, `OCI_KEY_OCID`, and `key.pem` mounted at `/run/oci/key.pem` (the API private key).
+- Mirror RBAC: `ServiceAccount/secrets` needs `get/list/create/update/patch` on `secrets` in `corp-secrets` only for the mirror namespace; broader targets require an explicit RoleBinding per namespace.
 
-The exact `arch-k3s` patch (including `tlsoption.yaml`, the `vpn-only` middleware and the `oci-secrets.private.emfa.si` hostnames row) and the OCI IAM + CA Secret + T1-P Secrets task are tracked in `emfa-si/tasks`.
+The exact `arch-k3s` patch (including `tlsoption.yaml`, the `vpn-only` middleware and the `secrets.private.emfa.si` hostnames row) and the OCI IAM + CA Secret + T1-P Secrets task are tracked in `emfa-si/tasks`.
 
 ## What is verified and what is not
 
-Verified with the canonical command (`python3 -m unittest discover -s tests -t . -v`, `make test` target): 53 tests cover config validation, OIDC state/PKCE/ID-token verification/allowlist, session/CSRF, OCI SDK wrapper against fake clients, Kubernetes client against a local HTTP stub, mirror behaviour, and the web app end to end over a real local HTTP server including exact PEM/binary round-trips and log redaction.
+Verified with the canonical command (`python3 -m unittest discover -s tests -t . -v`, `make test` target): 54 tests cover config validation, OIDC state/PKCE/ID-token verification/allowlist, session/CSRF, OCI SDK wrapper against fake clients, Kubernetes client against a local HTTP stub, mirror behaviour, and the web app end to end over a real local HTTP server including exact PEM/binary round-trips and log redaction.
 
 Not verified in this container: a live OCI Vault call (no OCI session), an image build (no Docker), and the cluster deployment (no cluster credentials at implementation time). Those are proved by the Dionis task and after the image is built and pinned by digest.

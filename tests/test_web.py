@@ -83,10 +83,10 @@ class WebTests(unittest.TestCase):
         self.kube = RecordingKube()
         self.config = make_config(
             self.tmpdir,
-            K8S_MIRROR_NAMESPACE="corp-oci-secrets",
+            K8S_MIRROR_NAMESPACE="corp-secrets",
         )
         self.mirror = Mirror(
-            self.vault, self.kube, mirror_namespace="corp-oci-secrets", clock=lambda: 1_700_000_000
+            self.vault, self.kube, mirror_namespace="corp-secrets", clock=lambda: 1_700_000_000
         )
         self.oidc = FakeOidc()
         self.app = App(self.config, self.vault, self.mirror, oidc=self.oidc)
@@ -274,12 +274,12 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.vault.items["pr-sec-new"]["versions"][1], secret_text.encode())
         self.assertEqual(self.vault.items["pr-sec-new"]["description"], "test desc")
         self.assertEqual(
-            self.kube.secrets[("corp-oci-secrets", "pr-sec-new")]["data"]["value"],
+            self.kube.secrets[("corp-secrets", "pr-sec-new")]["data"]["value"],
             secret_text.encode(),
         )
         self.assertEqual(
-            self.kube.secrets[("corp-oci-secrets", "pr-sec-new")]["labels"]["emfa.si/managed-by"],
-            "oci-secrets",
+            self.kube.secrets[("corp-secrets", "pr-sec-new")]["labels"]["emfa.si/managed-by"],
+            "secrets",
         )
 
         detail = self.get(created.headers["Location"], cookie=token)
@@ -316,7 +316,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.status, 303)
         self.assertEqual(self.vault.items["pr-sec-pem"]["versions"][1], pem)
         self.assertEqual(
-            self.kube.secrets[("corp-oci-secrets", "pr-sec-pem")]["data"]["value"], pem
+            self.kube.secrets[("corp-secrets", "pr-sec-pem")]["data"]["value"], pem
         )
         download = self.get("/secrets/pr-sec-pem/value?download=1", cookie=token)
         self.assertEqual(download.body, pem)
@@ -332,7 +332,7 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.vault.items["pr-sec-a"]["versions"][2], b"value-two-unique")
         self.assertEqual(self.vault.items["pr-sec-a"]["versions"][1], b"first")
         self.assertEqual(
-            self.kube.secrets[("corp-oci-secrets", "pr-sec-a")]["data"]["value"],
+            self.kube.secrets[("corp-secrets", "pr-sec-a")]["data"]["value"],
             b"value-two-unique",
         )
         v1 = self.get("/secrets/pr-sec-a/value?version=1", cookie=token)

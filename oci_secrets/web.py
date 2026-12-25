@@ -105,7 +105,7 @@ def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> 
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        f"<title>{esc(title)} — oci-secrets</title><style>{STYLE}</style></head>"
+        f"<title>{esc(title)} — secrets</title><style>{STYLE}</style></head>"
         f"<body><main>{nav}<h1>{esc(title)}</h1>{inner}</main></body></html>"
     )
 
@@ -611,8 +611,12 @@ class App:
                 state.state, state.nonce, pkce_challenge(state.code_verifier)
             )
         except OidcError as exc:
-            log.warning("oidc start failed %s", exc.code)
-            return self._error(502, "Sign-in unavailable", "Oracle sign-in could not be started.")
+            log.warning("oidc start failed %s", exc.safe_detail())
+            return self._error(
+                502,
+                "Sign-in unavailable",
+                f"Oracle sign-in could not be started ({exc.safe_detail()}).",
+            )
         response = Response(302, b"", {"Location": url})
         response.headers["Set-Cookie"] = self._oauth_cookie(token, 600)
         return response
@@ -635,8 +639,12 @@ class App:
         except OidcIdentityNotAllowed:
             return self._error(403, "Not allowed", "That Oracle identity is not allowed to use this console.")
         except OidcError as exc:
-            log.warning("oidc callback failed %s", exc.code)
-            return self._error(502, "Sign-in failed", "Oracle sign-in could not be completed.")
+            log.warning("oidc callback failed %s", exc.safe_detail())
+            return self._error(
+                502,
+                "Sign-in failed",
+                f"Oracle sign-in could not be completed ({exc.safe_detail()}).",
+            )
         token, _ = new_session(
             self.config.session_secret, self.config.session_ttl_seconds, identity, req.now
         )
@@ -649,7 +657,7 @@ class App:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "oci-secrets"
+    server_version = "secrets"
     sys_version = ""
 
     def _handle(self) -> None:

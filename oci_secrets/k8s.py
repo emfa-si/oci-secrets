@@ -2,7 +2,7 @@
 
 Uses only the standard library against the mounted ServiceAccount token and CA.
 It never deletes anything and refuses to overwrite a Secret that it did not
-create, identified by the label `emfa.si/managed-by: oci-secrets`.
+create, identified by the label `emfa.si/managed-by: secrets`.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
 MANAGED_LABEL = "emfa.si/managed-by"
-MANAGED_VALUE = "oci-secrets"
+MANAGED_VALUE = "secrets"
 SOURCE_ANNOTATION = "emfa.si/vault-secret"
 ROTATED_ANNOTATION = "emfa.si/rotated-at"
 
