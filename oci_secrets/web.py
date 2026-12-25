@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .auth import (
@@ -36,6 +37,18 @@ COOKIE_NAME = "oci_secrets_session"
 OAUTH_COOKIE_NAME = "oci_secrets_oauth"
 MAX_FORM_OVERHEAD = 65536
 SAFE_NEXT = "/"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_FILES = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon-32x32.png": ("favicon-32x32.png", "image/png"),
+    "/favicon-16x16.png": ("favicon-16x16.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    "/apple-touch-icon-precomposed.png": ("apple-touch-icon.png", "image/png"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/site.webmanifest": ("site.webmanifest", "application/manifest+json"),
+}
 
 STYLE = """
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:1rem;background:#f6f7f9;color:#1a1a1a;line-height:1.4}
@@ -190,6 +203,15 @@ def page(
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        "<meta name=\"theme-color\" content=\"#0b1020\">"
+        "<meta name=\"apple-mobile-web-app-title\" content=\"secrets\">"
+        "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">"
+        "<meta name=\"mobile-web-app-capable\" content=\"yes\">"
+        "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\">"
+        "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicon-32x32.png\">"
+        "<link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\">"
+        "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png\">"
+        "<link rel=\"manifest\" href=\"/site.webmanifest\">"
         f"<title>{esc(title)} — secrets</title><style>{STYLE}</style></head>"
         f"<body><div id=\"loadingOverlay\" hidden role=\"status\" aria-live=\"polite\">Loading…</div>"
         f"<main>{nav}<h1{title_copy_attr}>{esc(title)}</h1>{inner}</main>{loading_script}{copy_script}</body></html>"
@@ -785,6 +807,18 @@ class App:
         response.headers.setdefault("Content-Length", str(len(response.body)))
         return response
 
+    def _static(self, filename: str, content_type: str) -> Response:
+        try:
+            body = (STATIC_DIR / filename).read_bytes()
+        except OSError:
+            log.warning("static asset missing %s", filename)
+            return text_response("not found\n", 404)
+        return Response(
+            200,
+            body,
+            {"Content-Type": content_type, "Cache-Control": "public, max-age=86400"},
+        )
+
     def _dispatch(self, req: Request) -> Response:
         session = self._session(req)
         initial_csrf = (
@@ -797,6 +831,11 @@ class App:
             if req.method != "GET":
                 return text_response("method not allowed\n", 405)
             return text_response("ok\n")
+
+        if req.path in STATIC_FILES:
+            if req.method not in ("GET", "HEAD"):
+                return text_response("method not allowed\n", 405)
+            return self._static(*STATIC_FILES[req.path])
 
         if req.path == "/login":
             if req.method != "GET":

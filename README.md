@@ -30,6 +30,7 @@ Any agent whose GitHub App installation holds write permission commits and merge
 ## What it does
 
 - `GET /healthz` — unauthenticated 200 `ok` for probes.
+- Public static assets (unauthenticated, `Cache-Control: public, max-age=86400`): `/apple-touch-icon.png` (180x180), `/apple-touch-icon-precomposed.png`, `/favicon.ico`, `/favicon-32x32.png`, `/favicon-16x16.png`, `/icon.svg`, `/icon-192.png`, `/icon-512.png`, `/site.webmanifest`. Every page head links the icon, `apple-touch-icon`, manifest and `theme-color` so iOS **Add to Home Screen** uses the lock icon/name `secrets`.
 - `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE with `prompt=login`, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
 - `GET /` — list secret names (clickable) with a **Copy** button on the same line (value fetched on click); long-press a row to copy the secret name (toast), swipe left to open the delete confirmation; free-text filter and a + button leading to `GET /new`; values never appear in the list HTML.
 - `GET /new` — create-secret form.

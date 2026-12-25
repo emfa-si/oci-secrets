@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.5 — 2026-12-25
+
+- Add web app icon set and PWA metadata: `apple-touch-icon` 180x180, favicons, 192/512 icons, SVG, `site.webmanifest`, and page-head links/theme-color. Assets are served unauthenticated for iOS Add to Home Screen.
+
 ## 0.2.4 — 2026-12-25
 
 - Landing gestures: swipe-left opens the delete confirmation; long-press copies the secret name and shows a "Secret name copied" toast. Detail view: long-press the secret name (card heading and page title) to copy it.

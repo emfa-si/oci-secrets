@@ -1,3 +1,4 @@
+import json
 import logging
 import tempfile
 import threading
@@ -162,6 +163,41 @@ class WebTests(unittest.TestCase):
         self.assertEqual(response.headers["X-Frame-Options"], "DENY")
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("default-src 'none'", response.headers["Content-Security-Policy"])
+
+    def test_icons_and_manifest_are_public_and_linked(self):
+        for path, ctype in [
+            ("/apple-touch-icon.png", "image/png"),
+            ("/apple-touch-icon-precomposed.png", "image/png"),
+            ("/favicon.ico", "image/x-icon"),
+            ("/favicon-32x32.png", "image/png"),
+            ("/favicon-16x16.png", "image/png"),
+            ("/icon-192.png", "image/png"),
+            ("/icon-512.png", "image/png"),
+            ("/icon.svg", "image/svg+xml"),
+            ("/site.webmanifest", "application/manifest+json"),
+        ]:
+            response = self.get(path)
+            self.assertEqual(response.status, 200, path)
+            self.assertEqual(response.headers["Content-Type"], ctype, path)
+            self.assertEqual(response.headers["Cache-Control"], "public, max-age=86400", path)
+            if path.endswith(".png"):
+                self.assertTrue(response.body.startswith(b"\x89PNG\r\n\x1a\n"), path)
+            if path == "/favicon.ico":
+                self.assertTrue(response.body.startswith(b"\x00\x00\x01\x00"), path)
+            if path == "/site.webmanifest":
+                manifest = json.loads(response.body)
+                self.assertEqual(manifest["short_name"], "secrets")
+                self.assertEqual(len(manifest["icons"]), 2)
+
+        login = self.get("/")
+        self.assertEqual(login.status, 303)
+        token, _ = self.login()
+        page = self.get("/", cookie=token)
+        self.assertEqual(page.status, 200)
+        self.assertIn(b'<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">', page.body)
+        self.assertIn(b'<link rel="manifest" href="/site.webmanifest">', page.body)
+        self.assertIn(b'<meta name="theme-color" content="#0b1020">', page.body)
+        self.assertIn(b'<link rel="icon" href="/favicon.ico" sizes="any">', page.body)
 
     def test_unauthenticated_requests_are_refused(self):
         response = self.get("/")
