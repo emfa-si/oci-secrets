@@ -176,9 +176,12 @@ class OciVaultClientTests(unittest.TestCase):
         pages = [
             call[2].get("page")
             for call in vaults.calls
-            if call[0] == "list_secrets" and call[2].get("lifecycle_state") == "ACTIVE"
+            if call[0] == "list_secrets"
         ]
         self.assertIn("2", pages)
+        list_calls = [call for call in vaults.calls if call[0] == "list_secrets"]
+        self.assertTrue(list_calls)
+        self.assertNotIn("lifecycle_state", list_calls[0][2])
 
     def test_list_enriches_summary_with_get_secret_version(self):
         client, vaults, _ = make_client()
@@ -216,7 +219,13 @@ class OciVaultClientTests(unittest.TestCase):
             id="c", secret_name="other", description="", lifecycle_state="ACTIVE",
             current_version_number=1, vault_id="ocid1.vault.other", time_created=None,
         )
-        self.assertEqual([item.name for item in client.list_secrets()], ["active"])
+        vaults.items["d"] = SimpleNamespace(
+            id="d", secret_name="creating", description="", lifecycle_state="CREATING",
+            current_version_number=None, vault_id="ocid1.vault.test", time_created=None,
+        )
+        self.assertEqual(
+            [item.name for item in client.list_secrets()], ["active", "creating"]
+        )
 
     def test_get_secret_accepts_creating_and_skips_deleted(self):
         client, vaults, _ = make_client()

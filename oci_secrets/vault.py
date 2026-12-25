@@ -170,11 +170,12 @@ class OciVaultClient(VaultClient):
 
     def list_secrets(self) -> List[SecretInfo]:
         try:
+            # Include CREATING/UPDATING summaries: a just-created secret must appear in
+            # the landing list immediately; only deleted/failed states are hidden.
             raw_items = self._list_all(
                 self._vaults.list_secrets,
                 self.compartment_id,
                 vault_id=self.vault_id,
-                lifecycle_state="ACTIVE",
             )
         except Exception as exc:  # noqa: BLE001 - mapped to VaultError
             raise self._wrap(exc) from None
@@ -183,8 +184,8 @@ class OciVaultClient(VaultClient):
             vault = getattr(raw, "vault_id", None)
             if vault is not None and vault != self.vault_id:
                 continue
-            state = getattr(raw, "lifecycle_state", None)
-            if state is not None and str(state).upper() != "ACTIVE":
+            state = str(getattr(raw, "lifecycle_state", "") or "").upper()
+            if "DELET" in state or state == "FAILED":
                 continue
             info = _secret_info(raw)
             # ListSecrets returns SecretSummary without current_version_number; GetSecret
