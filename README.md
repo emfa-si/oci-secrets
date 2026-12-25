@@ -1,45 +1,117 @@
-# secrets-sync
+# oci-secrets — PROD OCI Vault console and k3s secret mirror
 
-Fetches **named** secrets from OCI Vault and writes each one to a file, so a container can
-consume a secret by mounting a directory instead of holding OCI credentials.
+Classification: Public
 
-## Why it exists
+A small web console to list, write and read secrets in the PROD OCI Vault (`pr-vau-dionis`, tenancy `emfasi-prod`, `eu-frankfurt-1`) from a phone on the WireGuard VPN, without an OCI console MFA login, and to mirror saved secrets into Kubernetes Secrets in k3s. It holds no secret values in Git; the vault is the store and the cluster Secrets are copies.
 
-On prod there are no long-lived credentials: no API keys, no static user. The instance principal
-is obtained from the metadata service (IMDS) at `169.254.169.254`, and Gate 0 blocks IMDS for
-bridged containers on purpose. This container therefore runs with **host networking** — one of the
-two approved exceptions (`wireguard`, `secrets-sync`) — and is the only prod component allowed to
-talk to IMDS. Constitution 5 and 44 record the trade: it holds the instance identity, so its IAM
-grant is the real bound.
+## Map
 
-## Contract
+| Path | What it is |
+|:---|:---|
+| [oci_secrets/](oci_secrets/) | Service package: config, auth, OCI Vault client, Kubernetes client, mirror, web UI. |
+| [tests/](tests/) | Unit and HTTP tests, run by `make test`. |
+| [specs/001-secrets-oci-console/](specs/001-secrets-oci-console/) | Spec, plan and task list for this feature. |
+| [scripts/hash_password.py](scripts/hash_password.py) | Hidden-input generator for `AUTH_PASSWORD_HASH`. |
+| [.env.example](.env.example) | Every environment variable with placeholder values. |
+| [Dockerfile](Dockerfile) | `linux/arm64` image entrypoint (`python -m oci_secrets`). |
+| [Makefile](Makefile) | `run`, `test`, `build` and `docker` targets. |
+| [CHANGELOG.md](CHANGELOG.md) | Change record. |
 
-| Variable | Meaning |
-|---|---|
-| `SECRETS` | `file_name=secret_ocid[,file_name=secret_ocid...]` |
-| `OUT_DIR` | where files are written (default `/out`) |
-| `REFRESH_SECONDS` | poll interval, minimum 30 (default 300) |
-| `FILE_MODE` | file mode, default `0400` |
+## What does not live here
 
-Writes are atomic (`tmp` + `rename`). On a failed refresh the previous file is left in place, so
-consumers keep the last known good value. Secret content is never logged; only names, sizes and
-errors.
+- OCI API keys, passwords, session secrets or secret values; they are T1-P live objects in the cluster (`corp-oci-secrets-protected-oci`, `corp-oci-secrets-protected-auth`) and are listed by name in `arch-k3s:docs/secrets-inventory.md`.
+- The deployed Kubernetes manifests and hostname registry row; they belong in `arch-k3s:apps/corp-oci-secrets/` and `arch-k3s:docs/hostnames.md` and are proposed in the task linked from this repository.
+- The PROD OCI IAM user, group, policy and Terraform declaration; those live in `iac-oci-estate` and are created by the Dionis task.
+- The human password manager; [Vaultwarden](https://github.com/emfa-si/arch-k3s/blob/main/docs/vaultwarden.md) holds the founder's copy of record.
 
-## Deploy
+## Changing this repository
 
-```bash
-docker compose -f secrets-sync.yml up -d
+Any agent whose GitHub App installation holds write permission commits and merges to `main`; no pull request by default. A branch `<agent>/<YYYY-MM-DD>-<slug>` (STD-01) is for trying or testing something, merged to `main` once a human has validated it. Founder-only decisions stay with the founder.
+
+## What it does
+
+- `GET /healthz` — unauthenticated 200 `ok` for probes.
+- `GET /login`, `POST /login` — owner password verified against `AUTH_PASSWORD_HASH`, signed `HttpOnly` session cookie, per-IP failure limit.
+- `GET /` — list the configured vault's active secrets and a create form; values never appear in the list.
+- `POST /secrets` — create a secret from pasted text or one uploaded file (for example a GitHub App `.pem`).
+- `GET /secrets/<name>` — metadata, version list, mirror status, add-version form.
+- `POST /secrets/<name>/versions` — add a new version from text or file upload.
+- `GET /secrets/<name>/value?version=N` — reveal or download (`download=1`) a version.
+
+OCI Vault content is always `BASE64` on the wire; the service encodes submitted bytes and decodes on read so a PEM round-trips byte-identically. Values are never logged, never echoed after a failed write and never included in an error page.
+
+When `K8S_MIRROR_NAMESPACE` is set, every saved secret is also upserted into a Kubernetes Secret in that namespace (same name, key `value`, labels `emfa.si/managed-by=oci-secrets`, annotations `emfa.si/vault-secret` and `emfa.si/rotated-at`). `K8S_SYNC_TARGETS` adds explicit mappings to other namespaces/keys. The mirror refuses to overwrite any Secret that does not carry the managed label and never deletes one; a mirror failure leaves the vault write in place and is shown on the secret page.
+
+## Prerequisites
+
+- Python 3.11+ (the image uses 3.12).
+- Network access to the PROD OCI Vault API (`oci.*.oraclecloud.com` on 443).
+- An OCI IAM user with an API key and a policy granting the Vault and secret-bundle rights in compartment `fra11-cmp-k3s`.
+- In k3s: namespace `corp-oci-secrets`, the two T1-P Secrets described below, and RBAC for the mirror namespace.
+
+## Quickstart
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# fill .env; generate the password hash without writing the password to disk:
+python scripts/hash_password.py
+# export the variables from .env, then:
+make run
+make test
 ```
 
-Pin the image by digest. No published ports, `read_only: true`, `cap_drop: [ALL]`,
-`no-new-privileges`, `restart: unless-stopped`.
+Open `http://127.0.0.1:8080/` locally; in the cluster it is served at
+`https://oci-secrets.private.emfa.si` (WireGuard only) through Traefik.
 
-## IAM
+## Environment
 
-The instance principal is granted `read secret-bundles` on the secrets it fetches, conditioned on
-the private network source. Adding a secret means adding its OCID to `SECRETS` and tagging it in
-the grant's condition — never a new user, key or broad policy.
+| Variable | Required | Default | Meaning |
+|:---|:---|:---|:---|
+| `AUTH_USER` | no | `javier` | Owner login name. |
+| `AUTH_PASSWORD_HASH` | yes | — | `scrypt$n$r$p$salt$hash`, generated by `scripts/hash_password.py`. |
+| `SESSION_SECRET` | yes | — | HMAC key for session cookies and CSRF tokens; at least 32 characters. |
+| `SESSION_TTL_SECONDS` | no | `43200` | Session lifetime; minimum 60. |
+| `COOKIE_SECURE` | no | `true` | Add `Secure` to the session cookie; set only for local HTTP tests. |
+| `LOGIN_MAX_FAILURES` | no | `10` | Failed logins per address per window before 429. |
+| `LOGIN_WINDOW_SECONDS` | no | `300` | Failure window length. |
+| `BIND_ADDRESS` | no | `0.0.0.0` | Listener address inside the pod. |
+| `PORT` | no | `8080` | Listener port. |
+| `MAX_UPLOAD_BYTES` | no | `1048576` | Maximum value size for text or file. |
+| `SECRET_NAME_PATTERN` | no | `^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$` | Allowed secret names. |
+| `ALLOWED_SECRET_PREFIX` | no | empty | Optional required name prefix. |
+| `OCI_REGION` | no | `eu-frankfurt-1` | PROD region. |
+| `OCI_TENANCY_OCID` | yes | — | OCI tenancy OCID. |
+| `OCI_USER_OCID` | yes | — | IAM service user OCID. |
+| `OCI_FINGERPRINT` | yes | — | API key fingerprint. |
+| `OCI_KEY_FILE` | yes | — | Path to the API private key (mounted Secret file). |
+| `OCI_VAULT_OCID` | yes | — | Vault OCID (`pr-vau-dionis`). |
+| `OCI_COMPARTMENT_OCID` | yes | — | Compartment OCID (`fra11-cmp-k3s`). |
+| `OCI_KEY_OCID` | yes | — | KMS key OCID used for new secrets (`pr-key-dionis`). |
+| `K8S_MIRROR_NAMESPACE` | no | empty | Mirror every vault secret here under the same name and key `value`. |
+| `K8S_SYNC_TARGETS` | no | `[]` | JSON list of `{secret, namespace, name, key, labels}` extra targets. |
+| `K8S_SYNC_INTERVAL_SECONDS` | no | `300` | Background reconcile interval; minimum 30. |
+| `K8S_API_URL` | no | in-cluster service | Override the Kubernetes API base URL. |
+| `K8S_TOKEN_FILE` | no | serviceaccount token | ServiceAccount token path. |
+| `K8S_CA_FILE` | no | serviceaccount CA | API CA bundle path. |
+| `K8S_TIMEOUT_SECONDS` | no | `10` | Kubernetes API request timeout. |
 
-## Build
+## Deployment shape (proposed)
 
-`linux/arm64` by default (both OCI hosts are Arm). CI publishes on every push to `main`.
+- Namespace `corp-oci-secrets` (domain `corp`), Pod Security restricted, default-deny network policy with DNS, internet egress excluding private ranges (OCI API), API-server egress 443/6443, and ingress only from Traefik.
+- Name `oci-secrets.private.emfa.si` in `arch-k3s:docs/hostnames.md`, `IngressRoute` carrying the `vpn-only` middleware and `TLSOption` `oci-secrets-mtls` (`RequireAndVerifyClientCert`), `Certificate` issued by `letsencrypt-dns`.
+- **Double control:** WireGuard (`vpn-only`) plus an mTLS client certificate verified against the existing Dionis Mobile CA. The CA certificate is public and lives in Secret `corp-oci-secrets-client-ca` (key `ca.crt`); the CA private key and the phone's `dionis-mobile-client-iphone` private key never enter the cluster or Git. The phone already holds that client identity for the Dionis mobile gateway.
+- Live T1-P Secrets, created by the operator, never committed:
+  - `corp-oci-secrets-protected-auth`: `AUTH_PASSWORD_HASH`, `SESSION_SECRET`.
+  - `corp-oci-secrets-protected-oci`: `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_VAULT_OCID`, `OCI_COMPARTMENT_OCID`, `OCI_KEY_OCID`, and `key.pem` mounted at `/run/oci/key.pem` (the API private key).
+- Mirror RBAC: `ServiceAccount/oci-secrets` needs `get/list/create/update/patch` on `secrets` in `corp-oci-secrets` only for the mirror namespace; broader targets require an explicit RoleBinding per namespace.
+
+The exact `arch-k3s` patch (including `tlsoption.yaml`, the `vpn-only` middleware and the `oci-secrets.private.emfa.si` hostnames row) and the OCI IAM + CA Secret + T1-P Secrets task are tracked in `emfa-si/tasks`.
+
+## What is verified and what is not
+
+Verified with the canonical command (`python3 -m unittest discover -s tests -t . -v`, `make test` target): 46 tests cover config validation, password/session/CSRF/rate limiting, OCI SDK wrapper against fake clients, Kubernetes client against a local HTTP stub, mirror behaviour, and the web app end to end over a real local HTTP server including exact PEM/binary round-trips and log redaction.
+
+Not verified in this container: a live OCI Vault call (no OCI session), an image build (no Docker), and the cluster deployment (no cluster credentials at implementation time). Those are proved by the Dionis task and after the image is built and pinned by digest.
