@@ -1,8 +1,8 @@
 """Minimal in-cluster Kubernetes client: read and upsert one Secret.
 
 Uses only the standard library against the mounted ServiceAccount token and CA.
-It never deletes anything and refuses to overwrite a Secret that it did not
-create, identified by the label `emfa.si/managed-by: secrets`.
+It refuses to overwrite or delete a Secret that it did not create, identified
+by the label `emfa.si/managed-by: secrets`.
 """
 
 from __future__ import annotations
@@ -190,6 +190,27 @@ class KubeClient:
             if status == 409:
                 raise KubeConflict("ResourceVersionConflict")
             raise KubeError(status, self._error_code(status, parsed))
+
+    def delete_secret(self, namespace: str, name: str) -> bool:
+        existing = self.get_secret(namespace, name)
+        if existing is None:
+            return False
+        metadata = existing.get("metadata") or {}
+        labels = metadata.get("labels") or {}
+        if labels.get(MANAGED_LABEL) != MANAGED_VALUE:
+            raise KubeConflict("UnmanagedSecret")
+        path = "/api/v1/namespaces/%s/secrets/%s" % (
+            urllib.parse.quote(namespace, safe=""),
+            urllib.parse.quote(name, safe=""),
+        )
+        status, parsed = self._request("DELETE", path)
+        if status in (200, 202):
+            return True
+        if status == 404:
+            return False
+        if status == 409:
+            raise KubeConflict("ResourceVersionConflict")
+        raise KubeError(status, self._error_code(status, parsed))
 
     def upsert_secret(
         self,

@@ -48,6 +48,7 @@ input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6re
 textarea{min-height:8rem}
 button{background:#0b57d0;color:#fff;border:0;margin-top:1rem;cursor:pointer}
 button.secondary{background:#5f6b7a}button.small{width:auto;padding:.3rem .6rem;margin:0}
+button.danger{background:#b42318;color:#fff}
 pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:.7rem;border-radius:6px;max-height:60vh;overflow:auto}
 .msg{padding:.7rem;border-radius:6px;margin:.8rem 0}.ok{background:#e7f4ea;border:1px solid #9fd0aa}.warn{background:#fff4d6;border:1px solid #e0b84a}
 .err{background:#fde8e8;border:1px solid #e09a9a}.muted{color:#5f6b7a;font-size:.9rem}
@@ -58,11 +59,16 @@ form.inline{display:inline}
 .search-row a.plus{display:flex;align-items:center;justify-content:center;width:2.75rem;height:2.75rem;flex:0 0 auto;border-radius:50%;background:#0b57d0;color:#fff;text-decoration:none;font-size:1.75rem;line-height:1;font-weight:600}
 .list-meta{display:flex;gap:.5rem;align-items:center;margin:.25rem 0 .75rem;min-height:1.5rem}
 .list-meta button{width:auto;margin:0;padding:.3rem .65rem}
-.secret-item{padding:.75rem .9rem;border-bottom:1px solid #e1e5ea;overflow-wrap:anywhere}
+.secret-item{padding:.75rem .9rem;border-bottom:1px solid #e1e5ea;overflow-wrap:anywhere;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .secret-item:last-child{border-bottom:0}
 .secret-item a{font-weight:600;text-decoration:none}
 #secretNoMatches{margin:0;border-radius:0}
 #loadingOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(246,247,249,.86);z-index:9999;font-size:1.15rem;font-weight:600;color:#1a1a1a;text-align:center;padding:1rem}
+.modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:10000;padding:1rem}
+.modal-card{background:#fff;border-radius:10px;padding:1.2rem;max-width:22rem;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.modal-card p{margin:0 0 .5rem;font-weight:600;overflow-wrap:anywhere}
+.modal-actions{display:flex;gap:.6rem;justify-content:flex-end;margin-top:1rem}
+.modal-actions button{width:auto;margin:0;padding:.55rem 1rem}
 [hidden]{display:none!important}
 """
 
@@ -192,6 +198,58 @@ def parse_multipart_for_tests(fields: Dict[str, str], files: Dict[str, Tuple[str
         )
     chunks.append(f"--{boundary}--\r\n".encode())
     return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def delete_dialog(csrf: str) -> str:
+    script = (
+        '<script>(function(){'
+        'var dlg=document.getElementById("deleteDialog");'
+        'var form=document.getElementById("deleteForm");'
+        'var text=document.getElementById("deleteDialogText");'
+        'var pending=null;'
+        'function openDelete(name){pending=name;text.textContent="Delete secret "+name+"?";dlg.hidden=false;}'
+        'function closeDelete(){dlg.hidden=true;pending=null;}'
+        'var cancel=document.getElementById("deleteCancel");'
+        'if(cancel)cancel.addEventListener("click",closeDelete);'
+        'var ok=document.getElementById("deleteOk");'
+        'if(ok)ok.addEventListener("click",function(){'
+        'if(!pending)return;form.action="/secrets/"+encodeURIComponent(pending)+"/delete";'
+        'var lo=document.getElementById("loadingOverlay");if(lo)lo.hidden=false;form.submit();});'
+        'var btn=document.getElementById("deleteSecretBtn");'
+        'if(btn)btn.addEventListener("click",function(){openDelete(btn.getAttribute("data-delete-secret")||"");});'
+        'var items=document.querySelectorAll(".secret-item[data-secret-name]");'
+        'function bind(item){'
+        'var name=item.getAttribute("data-secret-name");var timer=null;var sx=0;var suppress=false;'
+        'function clearPress(){if(timer){clearTimeout(timer);timer=null;}}'
+        'function open(){suppress=true;clearPress();openDelete(name);}'
+        'function start(x){sx=x;suppress=false;clearPress();timer=setTimeout(function(){timer=null;open();},600);}'
+        'function move(x,e){if(timer&&Math.abs(x-sx)>10){clearPress();}'
+        'if(x-sx<-60){if(e&&e.cancelable&&e.preventDefault)e.preventDefault();open();}}'
+        'function end(){clearPress();setTimeout(function(){suppress=false;},250);}'
+        'item.addEventListener("touchstart",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;start(t.clientX);},{passive:true});'
+        'item.addEventListener("touchmove",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;move(t.clientX,e);},{passive:false});'
+        'item.addEventListener("touchend",end);item.addEventListener("touchcancel",end);'
+        'item.addEventListener("mousedown",function(e){start(e.clientX);});'
+        'item.addEventListener("mousemove",function(e){if(timer)move(e.clientX,e);});'
+        'item.addEventListener("mouseup",end);item.addEventListener("mouseleave",end);'
+        'item.addEventListener("contextmenu",function(e){e.preventDefault();open();});'
+        'var a=item.querySelector("a");'
+        'if(a)a.addEventListener("click",function(e){if(suppress){e.preventDefault();suppress=false;}});'
+        '}'
+        'Array.prototype.forEach.call(items,bind);'
+        'document.addEventListener("click",function(e){if(!dlg.hidden&&e.target===dlg)closeDelete();});'
+        '})();</script>'
+    )
+    return (
+        f'<form id="deleteForm" method="post" action="" hidden>'
+        f'<input type="hidden" name="csrf" value="{esc(csrf)}"></form>'
+        '<div id="deleteDialog" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="deleteDialogText">'
+        '<div class="modal-card"><p id="deleteDialogText">Delete secret?</p>'
+        '<div class="modal-actions">'
+        '<button type="button" class="secondary" id="deleteCancel" data-no-loading>Cancel</button>'
+        '<button type="button" class="danger" id="deleteOk" data-no-loading>OK</button>'
+        '</div></div></div>' + script
+    )
 
 
 class App:
@@ -326,6 +384,8 @@ class App:
             if re.fullmatch(r"\d{1,6}", number):
                 return f"New version {number} saved in the vault."
             return "New version saved in the vault."
+        if notice == "deleted":
+            return "Secret deletion scheduled."
         return None
 
     def _mirror_warning(self, secret_name: str) -> Optional[str]:
@@ -355,7 +415,8 @@ class App:
         for item in secrets:
             quoted = urllib.parse.quote(item.name, safe="")
             rows.append(
-                f'<div class="secret-item" data-filter="{esc(item.name.casefold())}">'
+                f'<div class="secret-item" data-secret-name="{esc(item.name)}" '
+                f'data-filter="{esc(item.name.casefold())}">'
                 f'<a href="/secrets/{quoted}">{esc(item.name)}</a></div>'
             )
         inner += (
@@ -388,8 +449,9 @@ class App:
                 'f.addEventListener("input",apply);'
                 'c.addEventListener("click",function(){f.value="";apply();f.focus();});apply();})();</script>'
             )
+            inner += delete_dialog(csrf)
         else:
-            inner += '<div class="card">No active secrets in this vault.</div>'
+            inner += '<div class="card">No secrets in this vault.</div>'
         return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=identity))
 
     def _new_page(self, csrf: str, identity: str) -> Response:
@@ -457,6 +519,9 @@ class App:
             '<label>Value (paste text)<textarea name="value" spellcheck="false" autocapitalize="off"></textarea></label>'
             '<label>or upload a file<input type="file" name="file"></label>'
             '<button type="submit">Save new version</button></form></div>'
+            '<h2>Delete secret</h2><div class="card">'
+            f'<button type="button" class="danger" id="deleteSecretBtn" data-delete-secret="{esc(name)}">Delete secret</button>'
+            '</div>'
         )
         statuses = self.mirror.status_for(name)
         if statuses:
@@ -468,6 +533,7 @@ class App:
                     f'({esc(status.detail)}) at {esc(status.at)}</p>'
                 )
             inner += "</div>"
+        inner += delete_dialog(csrf)
         return html_response(page(info.name, inner, csrf=csrf, user=identity))
 
     def _value_page(self, req: Request, name: str, csrf: str, identity: str) -> Response:
@@ -542,6 +608,23 @@ class App:
         self._safe_sync(name)
         quoted = urllib.parse.quote(name, safe="")
         return redirect(f"/secrets/{quoted}?notice=created")
+
+    def _delete(self, name: str, csrf: str) -> Response:
+        try:
+            info = self.vault.get_secret(name)
+            if info is None:
+                return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf)
+            self.vault.delete_secret(info.id)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        try:
+            statuses = self.mirror.delete_secret(name)
+            bad = [item for item in statuses if item.state != "ok"]
+            if bad:
+                log.warning("mirror delete %s warnings %s", name, len(bad))
+        except Exception as exc:  # noqa: BLE001 - vault deletion already succeeded
+            log.warning("mirror delete %s failed %s", name, type(exc).__name__)
+        return redirect("/?notice=deleted")
 
     def _add_version(self, req: Request, name: str, fields: Dict[str, str], files, csrf: str) -> Response:
         if not self.config.name_allowed(name):
@@ -648,6 +731,8 @@ class App:
                 return self._error(400, "Invalid input", "That secret name is not allowed.", csrf=csrf)
             if len(parts) == 2 and req.method == "GET":
                 return self._detail_page(req, name, csrf, identity)
+            if len(parts) == 3 and parts[2] == "delete" and req.method == "POST":
+                return self._delete(name, csrf)
             if len(parts) == 3 and parts[2] == "versions" and req.method == "POST":
                 return self._add_version(req, name, fields, files, csrf)
             if len(parts) == 3 and parts[2] == "value" and req.method == "GET":

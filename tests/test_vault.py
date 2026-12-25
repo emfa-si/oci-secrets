@@ -19,6 +19,10 @@ class FakeModels:
             self.content_type = "BASE64"
             self.__dict__.update(kwargs)
 
+    class ScheduleSecretDeletionDetails:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
 
 class FakeServiceError(Exception):
     def __init__(self, status, code):
@@ -58,6 +62,14 @@ class FakeVaultsClient:
         self._maybe_fail()
         self.calls.append(("list_secret_versions", secret_id, kwargs))
         return SimpleNamespace(data=list(self.versions.get(secret_id, [])), headers={})
+
+    def schedule_secret_deletion(self, secret_id, details):
+        self._maybe_fail()
+        self.calls.append(("schedule_secret_deletion", secret_id, details))
+        self.scheduled = (secret_id, details)
+        item = self.items[secret_id]
+        item.lifecycle_state = "SCHEDULING_DELETION"
+        return SimpleNamespace(data=item)
 
     def create_secret(self, details):
         self._maybe_fail()
@@ -246,6 +258,19 @@ class OciVaultClientTests(unittest.TestCase):
             current_version_number=1, vault_id="ocid1.vault.test", time_created=None,
         )
         self.assertIsNone(client.get_secret("deleting"))
+
+    def test_delete_schedules_secret_deletion(self):
+        from datetime import datetime, timezone
+        client, vaults, _ = make_client()
+        info = client.create_secret("pr-sec-del", "", b"x")
+        client.delete_secret(info.id)
+        sid, details = vaults.scheduled
+        self.assertEqual(sid, info.id)
+        self.assertIsNotNone(details.time_of_deletion)
+        self.assertIsNotNone(details.time_of_deletion.tzinfo)
+        delta = details.time_of_deletion - datetime.now(timezone.utc)
+        self.assertGreater(delta.total_seconds(), 24 * 3600)
+        self.assertEqual(vaults.items[info.id].lifecycle_state, "SCHEDULING_DELETION")
 
     def test_add_version_and_values(self):
         client, vaults, secrets = make_client()

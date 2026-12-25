@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional, Tuple
 
 
@@ -83,6 +84,9 @@ class VaultClient:
         raise NotImplementedError
 
     def add_version(self, secret_id: str, data: bytes) -> int:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def delete_secret(self, secret_id: str) -> None:  # pragma: no cover - interface
         raise NotImplementedError
 
     def get_value(self, secret_id: str, version: Optional[int] = None) -> Tuple[bytes, int]:  # pragma: no cover
@@ -294,6 +298,16 @@ class OciVaultClient(VaultClient):
         if not info.name:
             info = SecretInfo(info.id, name, description or "", info.lifecycle_state, info.current_version_number, info.time_created, info.time_updated)
         return info
+
+    def delete_secret(self, secret_id: str) -> None:
+        """Schedule secret deletion (OCI requires a retention window; 2 days used)."""
+        try:
+            details = self._models.ScheduleSecretDeletionDetails(
+                time_of_deletion=datetime.now(timezone.utc) + timedelta(days=2)
+            )
+            self._vaults.schedule_secret_deletion(secret_id, details)
+        except Exception as exc:  # noqa: BLE001
+            raise self._wrap(exc) from None
 
     def add_version(self, secret_id: str, data: bytes) -> int:
         encoded = base64.b64encode(data).decode("ascii")

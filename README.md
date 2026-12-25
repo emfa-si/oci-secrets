@@ -31,11 +31,13 @@ Any agent whose GitHub App installation holds write permission commits and merge
 
 - `GET /healthz` — unauthenticated 200 `ok` for probes.
 - `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE with `prompt=login`, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
-- `GET /` — list the configured vault's active secrets and a create form; values never appear in the list.
+- `GET /` — list secret names (clickable); free-text filter and a + button leading to `GET /new`; values never appear in the list.
+- `GET /new` — create-secret form.
 - `POST /secrets` — create a secret from pasted text or one uploaded file (for example a GitHub App `.pem`).
 - `GET /secrets/<name>` — metadata, version list, mirror status, add-version form.
 - `POST /secrets/<name>/versions` — add a new version from text or file upload.
 - `GET /secrets/<name>/value?version=N` — reveal or download (`download=1`) a version.
+- `POST /secrets/<name>/delete` — schedule the vault secret for deletion (OCI retention, 2 days) and delete its managed Kubernetes mirror Secret; landing exposes this by long-press or swipe-left with an OK/Cancel dialog and the detail page has a red **Delete secret** button.
 
 OCI Vault content is always `BASE64` on the wire; the service encodes submitted bytes and decodes on read so a PEM round-trips byte-identically. Values are never logged, never echoed after a failed write and never included in an error page.
 

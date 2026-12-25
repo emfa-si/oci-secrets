@@ -444,6 +444,49 @@ class WebTests(unittest.TestCase):
         response = self.get("/secrets/pr-sec-missing", cookie=token)
         self.assertEqual(response.status, 404)
 
+    def test_delete_secret_schedules_vault_deletion_and_removes_managed_mirror(self):
+        self.seed("pr-sec-del", b"to-delete")
+        token, csrf = self.login()
+        self.mirror.reconcile_once()
+        self.assertIn(("corp-secrets", "pr-sec-del"), self.kube.secrets)
+        detail = self.get("/secrets/pr-sec-del", cookie=token)
+        self.assertIn(b'id="deleteSecretBtn"', detail.body)
+        self.assertIn(b'class="danger"', detail.body)
+        self.assertIn(b'id="deleteDialog"', detail.body)
+        response = self.post("/secrets/pr-sec-del/delete", token, csrf, fields={})
+        self.assertEqual(response.status, 303)
+        self.assertEqual(response.headers["Location"], "/?notice=deleted")
+        self.assertNotIn("pr-sec-del", self.vault.items)
+        self.assertNotIn(("corp-secrets", "pr-sec-del"), self.kube.secrets)
+        listing = self.get(response.headers["Location"], cookie=token)
+        self.assertIn(b"Secret deletion scheduled.", listing.body)
+        self.assertEqual(self.get("/secrets/pr-sec-del", cookie=token).status, 404)
+
+    def test_delete_keeps_unmanaged_kubernetes_secret(self):
+        self.seed("pr-sec-unmanaged", b"x")
+        token, csrf = self.login()
+        self.kube.preload_unmanaged("corp-secrets", "pr-sec-unmanaged", "value", b"foreign")
+        response = self.post("/secrets/pr-sec-unmanaged/delete", token, csrf, fields={})
+        self.assertEqual(response.status, 303)
+        self.assertNotIn("pr-sec-unmanaged", self.vault.items)
+        self.assertIn(("corp-secrets", "pr-sec-unmanaged"), self.kube.secrets)
+
+    def test_landing_has_delete_dialog_and_longpress_metadata(self):
+        self.seed("pr-sec-row", b"x")
+        token, _ = self.login()
+        listing = self.get("/", cookie=token)
+        self.assertIn(b'data-secret-name="pr-sec-row"', listing.body)
+        self.assertIn(b'id="deleteDialog"', listing.body)
+        self.assertIn(b'id="deleteOk"', listing.body)
+        self.assertIn(b'id="deleteCancel"', listing.body)
+
+    def test_delete_requires_csrf(self):
+        self.seed("pr-sec-csrf", b"x")
+        token, _ = self.login()
+        response = self.post("/secrets/pr-sec-csrf/delete", token, None, fields={})
+        self.assertEqual(response.status, 403)
+        self.assertIn("pr-sec-csrf", self.vault.items)
+
     def test_csrf_required_for_all_mutations(self):
         token, _ = self.login()
         response = self.post(

@@ -61,6 +61,17 @@ def make_handler(state):
             state.secrets[name] = body
             return self._send(201, body)
 
+        def do_DELETE(self):
+            state.requests.append(("DELETE", self.path, dict(self.headers), None))
+            if not self._auth():
+                return self._send(401, {"reason": "Unauthorized"})
+            parts = self.path.strip("/").split("/")
+            name = parts[-1]
+            if name not in state.secrets:
+                return self._send(404, {"reason": "NotFound"})
+            del state.secrets[name]
+            return self._send(200, {"status": "Success"})
+
         def do_PUT(self):
             body = self._read_json()
             state.requests.append(("PUT", self.path, dict(self.headers), body))
@@ -173,6 +184,34 @@ class KubeClientTests(unittest.TestCase):
         self.assertEqual(self.state.secrets["cert-manager-tls"]["data"]["tls.key"], "c2VjcmV0")
         self.assertNotIn("PUT", [req[0] for req in self.state.requests])
         self.assertNotIn("POST", [req[0] for req in self.state.requests])
+
+    def test_delete_requires_managed_label(self):
+        self.state.secrets["managed"] = {
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {
+                "name": "managed", "namespace": "corp-secrets", "resourceVersion": "1",
+                "labels": {"emfa.si/managed-by": "secrets"},
+            },
+            "type": "Opaque",
+            "data": {"value": "eA=="},
+        }
+        self.state.secrets["foreign"] = {
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {
+                "name": "foreign", "namespace": "corp-secrets", "resourceVersion": "1",
+                "labels": {"other": "1"},
+            },
+            "type": "Opaque",
+            "data": {"value": "eA=="},
+        }
+        self.assertTrue(self.client.delete_secret("corp-secrets", "managed"))
+        self.assertNotIn("managed", self.state.secrets)
+        self.assertIn("DELETE", [req[0] for req in self.state.requests])
+        with self.assertRaises(KubeConflict) as ctx:
+            self.client.delete_secret("corp-secrets", "foreign")
+        self.assertEqual(ctx.exception.code, "UnmanagedSecret")
+        self.assertIn("foreign", self.state.secrets)
+        self.assertFalse(self.client.delete_secret("corp-secrets", "absent"))
 
     def test_http_error_maps_to_kube_error(self):
         self.state.fail_get = 500

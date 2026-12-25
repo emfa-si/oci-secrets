@@ -79,6 +79,14 @@ class FakeVault(VaultClient):
                 return number
         raise VaultError(404, "NotFound")
 
+    def delete_secret(self, secret_id: str) -> None:
+        self._check()
+        for name, item in list(self.items.items()):
+            if item["id"] == secret_id:
+                del self.items[name]
+                return
+        raise VaultError(404, "NotFound")
+
     def get_value(self, secret_id: str, version: Optional[int] = None) -> Tuple[bytes, int]:
         self._check()
         for item in self.items.values():
@@ -105,6 +113,19 @@ class RecordingKube:
             "labels": {},
             "annotations": {},
         }
+
+    def delete_secret(self, namespace, name) -> bool:
+        if self.fail is not None:
+            raise self.fail
+        key = (namespace, name)
+        existing = self.secrets.get(key)
+        if existing is None:
+            return False
+        if existing["labels"].get(MANAGED_LABEL) != MANAGED_VALUE:
+            raise KubeConflict("UnmanagedSecret")
+        del self.secrets[key]
+        self.calls.append(("delete", namespace, name))
+        return True
 
     def upsert_secret(self, namespace, name, data, labels, annotations) -> None:
         self.calls.append(("upsert", namespace, name))

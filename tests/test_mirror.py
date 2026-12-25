@@ -68,6 +68,21 @@ class MirrorTests(unittest.TestCase):
             self.kube.secrets[("corp-secrets", "pr-sec-a")]["data"]["value"], b"foreign"
         )
 
+    def test_delete_removes_managed_copy_and_leaves_unmanaged(self):
+        mirror = Mirror(self.vault, self.kube, mirror_namespace="corp-secrets")
+        mirror.reconcile_once()
+        statuses = mirror.delete_secret("pr-sec-a")
+        self.assertEqual(statuses[0].state, "ok")
+        self.assertEqual(statuses[0].detail, "deleted")
+        self.assertNotIn(("corp-secrets", "pr-sec-a"), self.kube.secrets)
+        self.kube.preload_unmanaged("corp-secrets", "pr-sec-b", "value", b"foreign")
+        statuses = mirror.delete_secret("pr-sec-b")
+        self.assertEqual(statuses[0].state, "conflict")
+        self.assertEqual(statuses[0].detail, "UnmanagedSecret")
+        self.assertEqual(
+            self.kube.secrets[("corp-secrets", "pr-sec-b")]["data"]["value"], b"foreign"
+        )
+
     def test_failure_isolated_and_retried(self):
         mirror = Mirror(self.vault, self.kube, mirror_namespace="corp-secrets")
         self.kube.fail_targets.add("corp-secrets/pr-sec-a")

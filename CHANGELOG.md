@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-12-25
+
+- Show newly created secrets immediately (list and detail accept CREATING state).
+- Landing lists only clickable secret names; filter + `+` opens `/new`; centered Loading… overlay.
+- Delete secrets: long-press/swipe-left on landing or red Delete button in detail, with OK/Cancel dialog; schedules OCI Vault deletion (2-day retention) and removes the managed Kubernetes mirror.
+
 ## 0.2.0 — 2026-12-25
 
 - Replace the host-Docker file fetcher (`sync.py`, `compose.example.yml`) with the k3s service `oci_secrets`: list/create/add-version/reveal/download, PROD OCI Vault API-key client, and Kubernetes Secret mirror with unmanaged-Secret protection.

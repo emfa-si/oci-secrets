@@ -161,6 +161,37 @@ class Mirror:
         self._store_statuses(name, statuses)
         return statuses
 
+    def delete_secret(self, name: str) -> List[MirrorStatus]:
+        """Remove managed Kubernetes copies after the vault secret is deleted."""
+        if not self.enabled:
+            return []
+        targets = self.targets_for(name)
+        if not targets:
+            return []
+        at = self._now_iso()
+        statuses: List[MirrorStatus] = []
+        for target in targets:
+            label = self._target_label(target)
+            if self.kube is None:
+                statuses.append(MirrorStatus(name, label, "error", "NoKubernetesClient", at))
+                continue
+            try:
+                removed = self.kube.delete_secret(target.namespace, target.name)
+                statuses.append(
+                    MirrorStatus(name, label, "ok", "deleted" if removed else "absent", at)
+                )
+            except KubeConflict as exc:
+                log.warning("mirror delete %s -> %s conflict %s", name, label, exc.code)
+                statuses.append(MirrorStatus(name, label, "conflict", exc.code, at))
+            except KubeError as exc:
+                log.warning("mirror delete %s -> %s error %s", name, label, exc.code)
+                statuses.append(MirrorStatus(name, label, "error", exc.code, at))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("mirror delete %s -> %s failed %s", name, label, type(exc).__name__)
+                statuses.append(MirrorStatus(name, label, "error", type(exc).__name__, at))
+        self._store_statuses(name, statuses)
+        return statuses
+
     def sync_secret(self, name: str) -> List[MirrorStatus]:
         if not self.enabled:
             return []
