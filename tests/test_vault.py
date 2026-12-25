@@ -218,6 +218,26 @@ class OciVaultClientTests(unittest.TestCase):
         )
         self.assertEqual([item.name for item in client.list_secrets()], ["active"])
 
+    def test_get_secret_accepts_creating_and_skips_deleted(self):
+        client, vaults, _ = make_client()
+        vaults.items["s1"] = SimpleNamespace(
+            id="s1", secret_name="creating", description="", lifecycle_state="CREATING",
+            current_version_number=1, vault_id="ocid1.vault.test", time_created=None,
+        )
+        found = client.get_secret("creating")
+        self.assertIsNotNone(found)
+        self.assertEqual(found.name, "creating")
+        self.assertEqual(found.lifecycle_state, "CREATING")
+        calls = [c for c in vaults.calls if c[0] == "list_secrets" and c[2].get("name") == "creating"]
+        self.assertTrue(calls)
+        self.assertNotIn("lifecycle_state", calls[-1][2])
+
+        vaults.items["s2"] = SimpleNamespace(
+            id="s2", secret_name="deleting", description="", lifecycle_state="DELETING",
+            current_version_number=1, vault_id="ocid1.vault.test", time_created=None,
+        )
+        self.assertIsNone(client.get_secret("deleting"))
+
     def test_add_version_and_values(self):
         client, vaults, secrets = make_client()
         first = b"old value\n"

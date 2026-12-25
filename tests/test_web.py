@@ -257,9 +257,13 @@ class WebTests(unittest.TestCase):
         self.assertEqual(listing.status, 200)
         self.assertIn(b"pr-sec-a", listing.body)
         self.assertIn(b"javi@legido.com", listing.body)
-        self.assertIn(b"Filter secrets by name or description", listing.body)
+        self.assertIn(b'placeholder="Filter secrets"', listing.body)
         self.assertIn(b"secretFilterCount", listing.body)
+        self.assertIn(b'id="secretAdd"', listing.body)
+        self.assertIn(b'href="/new"', listing.body)
         self.assertIn(b"No secrets match this filter", listing.body)
+        self.assertIn(b'id="loadingOverlay"', listing.body)
+        self.assertIn("Loading…".encode(), listing.body)
         self.assertNotIn(b"DO-NOT-SHOW-LIST", listing.body)
 
         secret_text = "line1\nline2 & <tag>"
@@ -299,17 +303,36 @@ class WebTests(unittest.TestCase):
         self.assertEqual(download.body, secret_text.encode())
         self.assertIn("attachment", download.headers["Content-Disposition"])
 
-    def test_list_shows_description_version_state_and_filter_fields(self):
+    def test_landing_shows_only_clickable_secret_names_and_controls(self):
         self.seed("pr-sec-meta", b"value", description="GitHub App PEM")
         token, _ = self.login()
         listing = self.get("/", cookie=token)
         self.assertEqual(listing.status, 200)
-        self.assertIn(b"GitHub App PEM", listing.body)
-        self.assertIn(b'data-filter="', listing.body)
-        self.assertIn(b"<th>Version</th>", listing.body)
-        self.assertIn(b"<td class=\"secret-meta\">1</td>", listing.body)
+        self.assertIn(b'<a href="/secrets/pr-sec-meta">pr-sec-meta</a>', listing.body)
+        self.assertIn(b'data-filter="pr-sec-meta"', listing.body)
+        self.assertNotIn(b"GitHub App PEM", listing.body)
+        self.assertNotIn(b"<th>Version</th>", listing.body)
+        self.assertNotIn(b"secret-meta", listing.body)
+        self.assertNotIn(b'<form method="post" action="/secrets"', listing.body)
+        self.assertNotIn(b"<textarea", listing.body)
+        self.assertIn(b'id="secretAdd"', listing.body)
+        self.assertIn(b'href="/new"', listing.body)
         self.assertIn(b"secretFilter", listing.body)
+        self.assertIn(b'id="loadingOverlay"', listing.body)
         self.assertIn("script-src 'unsafe-inline'", listing.headers["Content-Security-Policy"])
+
+    def test_new_secret_page_has_form_and_is_authenticated(self):
+        response = self.get("/new")
+        self.assertEqual(response.status, 303)
+        self.assertEqual(response.headers["Location"], "/auth/login")
+        token, csrf = self.login()
+        page = self.get("/new", cookie=token)
+        self.assertEqual(page.status, 200)
+        self.assertIn(b'action="/secrets"', page.body)
+        self.assertIn(b'name="name"', page.body)
+        self.assertIn(b'Create secret', page.body)
+        self.assertIn(csrf.encode(), page.body)
+        self.assertIn(b'id="loadingOverlay"', page.body)
 
     def test_upload_pem_is_byte_identical_in_vault_mirror_and_download(self):
         token, csrf = self.login()
@@ -481,7 +504,7 @@ class WebTests(unittest.TestCase):
         response = self.get(
             "/secrets/pr-sec-log?notice=%3Cscript%3Ealert(1)%3C/script%3E", cookie=token
         )
-        self.assertNotIn(b"<script>", response.body)
+        self.assertNotIn(b"<script>alert", response.body)
         self.assertNotIn(b"alert(1)", response.body)
 
     def test_logout_clears_cookie(self):

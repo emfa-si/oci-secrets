@@ -53,13 +53,17 @@ pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:.7rem;b
 .err{background:#fde8e8;border:1px solid #e09a9a}.muted{color:#5f6b7a;font-size:.9rem}
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.5rem .35rem;border-bottom:1px solid #e1e5ea;vertical-align:top}
 form.inline{display:inline}
-.toolbar{display:flex;gap:.5rem;align-items:center;margin:1rem 0;flex-wrap:wrap}
-.toolbar input[type=search]{flex:1;min-width:11rem;width:auto;margin-top:0}
-.toolbar button{width:auto;margin-top:0}
-.secret-desc{display:block;color:#5f6b7a;font-size:.85rem;margin-top:.15rem;overflow-wrap:anywhere}
-.secret-meta{white-space:nowrap}
+.search-row{display:flex;gap:.5rem;align-items:center;margin:1rem 0 .4rem}
+.search-row input[type=search]{flex:1;min-width:8rem;width:auto;margin-top:0}
+.search-row a.plus{display:flex;align-items:center;justify-content:center;width:2.75rem;height:2.75rem;flex:0 0 auto;border-radius:50%;background:#0b57d0;color:#fff;text-decoration:none;font-size:1.75rem;line-height:1;font-weight:600}
+.list-meta{display:flex;gap:.5rem;align-items:center;margin:.25rem 0 .75rem;min-height:1.5rem}
+.list-meta button{width:auto;margin:0;padding:.3rem .65rem}
+.secret-item{padding:.75rem .9rem;border-bottom:1px solid #e1e5ea;overflow-wrap:anywhere}
+.secret-item:last-child{border-bottom:0}
+.secret-item a{font-weight:600;text-decoration:none}
+#secretNoMatches{margin:0;border-radius:0}
+#loadingOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(246,247,249,.86);z-index:9999;font-size:1.15rem;font-weight:600;color:#1a1a1a;text-align:center;padding:1rem}
 [hidden]{display:none!important}
-@media(max-width:34rem){.list-table th,.list-table td{font-size:.86rem}.hide-sm{display:none}}
 """
 
 
@@ -109,11 +113,24 @@ def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> 
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             f'<button class="small secondary" type="submit">Log out</button></form></p>'
         )
+    loading_script = (
+        '<script>(function(){var o=document.getElementById("loadingOverlay");if(!o)return;'
+        'function show(){o.hidden=false;}'
+        'document.addEventListener("submit",function(){show();},true);'
+        'document.addEventListener("click",function(e){'
+        'var t=e.target&&e.target.closest?e.target.closest("a[href],button"):null;'
+        'if(!t||t.hasAttribute("data-no-loading"))return;'
+        'if(t.tagName==="A"){var h=t.getAttribute("href")||"";'
+        'if(h&&h.charAt(0)!=="#"&&h.indexOf("download=1")<0)show();}'
+        'else if(t.tagName==="BUTTON"&&(t.type==="submit"||t.closest("form"))){show();}'
+        '});window.addEventListener("pageshow",function(){o.hidden=true;});})();</script>'
+    )
     return (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         f"<title>{esc(title)} — secrets</title><style>{STYLE}</style></head>"
-        f"<body><main>{nav}<h1>{esc(title)}</h1>{inner}</main></body></html>"
+        f"<body><div id=\"loadingOverlay\" hidden role=\"status\" aria-live=\"polite\">Loading…</div>"
+        f"<main>{nav}<h1>{esc(title)}</h1>{inner}</main>{loading_script}</body></html>"
     )
 
 
@@ -337,51 +354,32 @@ class App:
         rows = []
         for item in secrets:
             quoted = urllib.parse.quote(item.name, safe="")
-            version = "—" if item.current_version_number is None else str(item.current_version_number)
-            description = item.description or "No description"
-            created = (item.time_created or "").replace("T", " ")[:19] or "—"
-            state = item.lifecycle_state or "ACTIVE"
-            filter_text = " ".join((item.name, item.description or "", state, version)).casefold()
             rows.append(
-                f'<tr data-filter="{esc(filter_text)}"><td><a href="/secrets/{quoted}">{esc(item.name)}</a>'
-                f'<span class="secret-desc">{esc(description)}</span></td>'
-                f'<td class="secret-meta">{esc(state)}</td><td class="secret-meta">{esc(version)}</td>'
-                f'<td class="secret-meta hide-sm">{esc(created)}</td></tr>'
+                f'<div class="secret-item" data-filter="{esc(item.name.casefold())}">'
+                f'<a href="/secrets/{quoted}">{esc(item.name)}</a></div>'
             )
-        if rows:
-            inner += (
-                '<div class="toolbar">'
-                '<input id="secretFilter" type="search" placeholder="Filter secrets by name or description" '
-                'aria-label="Filter secrets" autocomplete="off" autocapitalize="off">'
-                '<button id="secretFilterClear" class="secondary" type="button" hidden>Clear</button>'
-                f'<span id="secretFilterCount" class="muted">{len(rows)} secret{"s" if len(rows) != 1 else ""}</span>'
-                '</div>'
-                '<div class="card"><table class="list-table"><thead><tr><th>Secret</th><th>State</th>'
-                '<th>Version</th><th class="hide-sm">Created</th></tr></thead><tbody>'
-                + "".join(rows)
-                + '<tr id="secretNoMatches" hidden><td colspan="4">No secrets match this filter.</td></tr>'
-                '</tbody></table></div>'
-            )
-        else:
-            inner += '<div class="card">No active secrets in this vault.</div>'
         inner += (
-            '<h2>New secret</h2><div class="card"><form method="post" action="/secrets" '
-            'enctype="multipart/form-data">'
-            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
-            '<label>Name<input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,199}" '
-            'autocapitalize="off" autocorrect="off"></label>'
-            '<label>Description (optional)<input name="description" maxlength="400"></label>'
-            '<label>Value (paste text)<textarea name="value" spellcheck="false" autocapitalize="off"></textarea></label>'
-            '<label>or upload a file<input type="file" name="file"></label>'
-            '<button type="submit">Create secret</button></form></div>'
+            '<div class="search-row">'
+            '<input id="secretFilter" type="search" placeholder="Filter secrets" '
+            'aria-label="Filter secrets" autocomplete="off" autocapitalize="off">'
+            '<a id="secretAdd" class="plus" href="/new" aria-label="Create secret" title="Create secret">+</a>'
+            '</div>'
+            '<div class="list-meta">'
+            '<button id="secretFilterClear" class="secondary" type="button" data-no-loading hidden>Clear</button>'
+            f'<span id="secretFilterCount" class="muted">{len(rows)} secret{"s" if len(rows) != 1 else ""}</span>'
+            '</div>'
         )
         if rows:
+            inner += (
+                '<div class="card" id="secretList">' + "".join(rows)
+                + '<div id="secretNoMatches" class="msg" hidden>No secrets match this filter.</div></div>'
+            )
             inner += (
                 '<script>(function(){var f=document.getElementById("secretFilter");'
                 'var c=document.getElementById("secretFilterClear");'
                 'var n=document.getElementById("secretFilterCount");'
                 'var none=document.getElementById("secretNoMatches");'
-                'var rows=Array.prototype.slice.call(document.querySelectorAll("tr[data-filter]"));'
+                'var rows=Array.prototype.slice.call(document.querySelectorAll(".secret-item"));'
                 'function apply(){var q=(f.value||"").trim().toLowerCase();var shown=0;'
                 'rows.forEach(function(r){var hit=!q||(r.getAttribute("data-filter")||"").indexOf(q)>=0;'
                 'r.hidden=!hit;if(hit)shown++;});'
@@ -390,7 +388,23 @@ class App:
                 'f.addEventListener("input",apply);'
                 'c.addEventListener("click",function(){f.value="";apply();f.focus();});apply();})();</script>'
             )
+        else:
+            inner += '<div class="card">No active secrets in this vault.</div>'
         return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=identity))
+
+    def _new_page(self, csrf: str, identity: str) -> Response:
+        inner = (
+            '<p><a href="/">← All secrets</a></p>'
+            '<div class="card"><form method="post" action="/secrets" enctype="multipart/form-data">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            '<label>Name<input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,199}" '
+            'autocapitalize="off" autocorrect="off"></label>'
+            '<label>Description (optional)<input name="description" maxlength="400"></label>'
+            '<label>Value (paste text)<textarea name="value" spellcheck="false" autocapitalize="off"></textarea></label>'
+            '<label>or upload a file<input type="file" name="file"></label>'
+            '<button type="submit">Create secret</button></form></div>'
+        )
+        return html_response(page("New secret", inner, csrf=csrf, user=identity))
 
     def _detail_page(self, req: Request, name: str, csrf: str, identity: str) -> Response:
         try:
@@ -625,6 +639,8 @@ class App:
             response = redirect("/auth/login")
             response.headers["Set-Cookie"] = self._clear_cookie()
             return response
+        if path == "/new" and req.method == "GET":
+            return self._new_page(csrf, identity)
         parts = [urllib.parse.unquote(part) for part in path.strip("/").split("/") if part]
         if len(parts) >= 2 and parts[0] == "secrets":
             name = parts[1]

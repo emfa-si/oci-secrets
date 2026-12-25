@@ -207,38 +207,53 @@ class OciVaultClient(VaultClient):
 
     def get_secret(self, name: str) -> Optional[SecretInfo]:
         try:
+            # Do not filter by lifecycle_state here: a just-created secret is briefly
+            # CREATING and must still open in the console immediately after create.
             raw_items = self._list_all(
                 self._vaults.list_secrets,
                 self.compartment_id,
                 vault_id=self.vault_id,
                 name=name,
-                lifecycle_state="ACTIVE",
             )
         except Exception as exc:  # noqa: BLE001
             raise self._wrap(exc) from None
+        candidates = []
         for raw in raw_items:
             if getattr(raw, "secret_name", None) != name:
                 continue
             vault = getattr(raw, "vault_id", None)
             if vault is not None and vault != self.vault_id:
                 continue
-            summary = _secret_info(raw)
-            try:
-                full = self._vaults.get_secret(summary.id).data
-            except Exception as exc:  # noqa: BLE001
-                raise self._wrap(exc) from None
-            if full is not None:
-                enriched = _secret_info(full)
-                if enriched.name:
-                    return enriched
-                return SecretInfo(
-                    summary.id, summary.name, enriched.description or summary.description,
-                    enriched.lifecycle_state or summary.lifecycle_state,
-                    enriched.current_version_number, enriched.time_created or summary.time_created,
-                    enriched.time_updated or summary.time_updated,
-                )
-            return summary
-        return None
+            state = str(getattr(raw, "lifecycle_state", "") or "").upper()
+            if "DELET" in state or state == "FAILED":
+                continue
+            candidates.append(raw)
+        if not candidates:
+            return None
+        raw = next(
+            (
+                item
+                for item in candidates
+                if str(getattr(item, "lifecycle_state", "") or "").upper() == "ACTIVE"
+            ),
+            candidates[0],
+        )
+        summary = _secret_info(raw)
+        try:
+            full = self._vaults.get_secret(summary.id).data
+        except Exception as exc:  # noqa: BLE001
+            raise self._wrap(exc) from None
+        if full is not None:
+            enriched = _secret_info(full)
+            if enriched.name:
+                return enriched
+            return SecretInfo(
+                summary.id, summary.name, enriched.description or summary.description,
+                enriched.lifecycle_state or summary.lifecycle_state,
+                enriched.current_version_number, enriched.time_created or summary.time_created,
+                enriched.time_updated or summary.time_updated,
+            )
+        return summary
 
     def list_versions(self, secret_id: str) -> List[VersionInfo]:
         try:
