@@ -330,6 +330,8 @@ class WebTests(unittest.TestCase):
         self.assertIn(b'class="small secondary copy-secret"', listing.body)
         self.assertIn(b"navigator.clipboard", listing.body)
         self.assertIn(b"/value?raw=1", listing.body)
+        self.assertIn(b"XMLHttpRequest", listing.body)
+        self.assertIn(b"data-copy-secret=\"pr-sec-copy\"", listing.body)
         self.assertIn("connect-src 'self'", listing.headers["Content-Security-Policy"])
         self.assertNotIn(b"copy-secret-value", listing.body)
 
