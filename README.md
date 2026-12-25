@@ -31,10 +31,10 @@ Any agent whose GitHub App installation holds write permission commits and merge
 
 - `GET /healthz` — unauthenticated 200 `ok` for probes.
 - `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE with `prompt=login`, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
-- `GET /` — list secret names (clickable) with a **Copy** button on the same line (value fetched on click); free-text filter and a + button leading to `GET /new`; values never appear in the list HTML.
+- `GET /` — list secret names (clickable) with a **Copy** button on the same line (value fetched on click); long-press a row to copy the secret name (toast), swipe left to open the delete confirmation; free-text filter and a + button leading to `GET /new`; values never appear in the list HTML.
 - `GET /new` — create-secret form.
 - `POST /secrets` — create a secret from pasted text or one uploaded file (for example a GitHub App `.pem`).
-- `GET /secrets/<name>` — metadata, version list, mirror status, add-version form.
+- `GET /secrets/<name>` — metadata, version list, mirror status, add-version form; long-press the secret name to copy it.
 - `POST /secrets/<name>/versions` — add a new version from text or file upload.
 - `GET /secrets/<name>/value?version=N` — reveal or download (`download=1`) a version.
 - `GET /secrets/<name>/value?raw=1` — authenticated plain-text current value used by the **Copy** buttons on the list and detail pages.

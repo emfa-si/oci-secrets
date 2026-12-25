@@ -339,6 +339,10 @@ class WebTests(unittest.TestCase):
         self.assertEqual(detail.status, 200)
         self.assertIn(b'class="secret-head"', detail.body)
         self.assertIn(b'data-copy-secret="pr-sec-copy"', detail.body)
+        self.assertIn(b'data-copy-name="pr-sec-copy"', detail.body)
+        self.assertIn(b'class="copy-name" data-copy-name="pr-sec-copy"', detail.body)
+        self.assertIn(b'id="copyToast"', detail.body)
+        self.assertIn(b'Secret name copied', detail.body)
         self.assertNotIn(b"copy-secret-value", detail.body)
 
         raw = self.get("/secrets/pr-sec-copy/value?raw=1", cookie=token)
@@ -513,6 +517,10 @@ class WebTests(unittest.TestCase):
         self.assertIn(b'setTimeout(function(){form.submit();},120)', listing.body)
         self.assertIn(b'getElementById("loadingOverlay");if(lo)lo.hidden=false;setTimeout', listing.body)
         self.assertIn(b'z-index:10001', listing.body)
+        self.assertIn(b'id="copyToast"', listing.body)
+        self.assertIn(b'Secret name copied', listing.body)
+        self.assertIn(b'x-sx<-60', listing.body)
+        self.assertIn(b'copyLong()', listing.body)
 
     def test_creating_secret_marked_and_swipe_up_refresh_present(self):
         self.vault.list_secrets = lambda: [

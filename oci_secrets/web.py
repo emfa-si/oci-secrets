@@ -69,6 +69,8 @@ form.inline{display:inline}
 .secret-item.creating a{color:#7a4b00}
 #secretNoMatches{margin:0;border-radius:0}
 #loadingOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(246,247,249,.86);z-index:10001;font-size:1.15rem;font-weight:600;color:#1a1a1a;text-align:center;padding:1rem}
+#copyToast{position:fixed;left:50%;bottom:1.2rem;transform:translateX(-50%);background:#1a1a1a;color:#fff;padding:.55rem .9rem;border-radius:8px;z-index:10002;font-size:.95rem;max-width:90vw;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.copy-name{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:10000;padding:1rem}
 .modal-card{background:#fff;border-radius:10px;padding:1.2rem;max-width:22rem;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.25)}
 .modal-card p{margin:0 0 .5rem;font-weight:600;overflow-wrap:anywhere}
@@ -115,7 +117,14 @@ def text_response(body: str, status: int = 200) -> Response:
     return Response(status, body.encode("utf-8"), {"Content-Type": "text/plain; charset=utf-8"})
 
 
-def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> str:
+def page(
+    title: str,
+    inner: str,
+    *,
+    csrf: str = "",
+    user: str = "Signed in",
+    title_copy_name: Optional[str] = None,
+) -> str:
     nav = ""
     if csrf:
         nav = (
@@ -163,6 +172,9 @@ def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> 
         '.catch(function(){btn.disabled=false;flash(btn,"Copy failed");});});});'
         '})();</script>'
     )
+    title_copy_attr = ""
+    if title_copy_name is not None:
+        title_copy_attr = f' class="copy-name" data-copy-name="{esc(title_copy_name)}"'
     loading_script = (
         '<script>(function(){var o=document.getElementById("loadingOverlay");if(!o)return;'
         'function show(){o.hidden=false;}'
@@ -180,7 +192,7 @@ def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> 
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         f"<title>{esc(title)} — secrets</title><style>{STYLE}</style></head>"
         f"<body><div id=\"loadingOverlay\" hidden role=\"status\" aria-live=\"polite\">Loading…</div>"
-        f"<main>{nav}<h1>{esc(title)}</h1>{inner}</main>{loading_script}{copy_script}</body></html>"
+        f"<main>{nav}<h1{title_copy_attr}>{esc(title)}</h1>{inner}</main>{loading_script}{copy_script}</body></html>"
     )
 
 
@@ -252,7 +264,22 @@ def delete_dialog(csrf: str) -> str:
         'var text=document.getElementById("deleteDialogText");'
         'var cancel=document.getElementById("deleteCancel");'
         'var ok=document.getElementById("deleteOk");'
+        'var toast=document.getElementById("copyToast");'
         'var pending=null;'
+        'function showToast(msg){if(!toast)return;toast.textContent=msg;toast.hidden=false;'
+        'clearTimeout(toast._t);toast._t=setTimeout(function(){toast.hidden=true;},1600);}'
+        'function fallbackCopy(text){var ta=document.createElement("textarea");ta.value=text;'
+        'ta.setAttribute("readonly","");ta.setAttribute("aria-hidden","true");'
+        'ta.contentEditable="true";ta.readOnly=false;ta.style.position="fixed";'
+        'ta.style.top="-1000px";ta.style.left="-1000px";ta.style.opacity="0";ta.style.fontSize="16px";'
+        'document.body.appendChild(ta);ta.focus();ta.select();'
+        'try{ta.setSelectionRange(0,ta.value.length);}catch(e){}'
+        'var copied=false;try{copied=document.execCommand("copy");}catch(e){}'
+        'document.body.removeChild(ta);return copied;}'
+        'function copyName(name){function done(copied){showToast(copied?"Secret name copied":"Copy failed");}'
+        'try{if(navigator.clipboard&&window.isSecureContext){'
+        'navigator.clipboard.writeText(name).then(function(){done(true);},function(){done(fallbackCopy(name));});return;}}catch(e){}'
+        'done(fallbackCopy(name));}'
         'function setButtons(deleteMode){cancel.hidden=!deleteMode;ok.textContent="OK";}'
         'function openMessage(msg){pending=null;text.textContent=msg;setButtons(false);dlg.hidden=false;}'
         'function openDelete(name){pending=name;text.textContent="Delete secret "+name+"?";setButtons(true);dlg.hidden=false;}'
@@ -272,12 +299,13 @@ def delete_dialog(csrf: str) -> str:
         'var items=document.querySelectorAll(".secret-item[data-secret-name]");'
         'function bind(item){'
         'function fromCopy(e){return !!(e.target&&e.target.closest&&e.target.closest(".copy-secret"));}'
-        'var name=item.getAttribute("data-secret-name");var timer=null;var sx=0;var sy=0;var suppress=false;'
+        'var name=item.getAttribute("data-secret-name");var timer=null;var sx=0;var sy=0;var suppress=false;var longDone=false;'
         'function clearPress(){if(timer){clearTimeout(timer);timer=null;}}'
-        'function open(){suppress=true;clearPress();requestDelete(name,item.getAttribute("data-state")||"ACTIVE");}'
-        'function start(x,y){sx=x;sy=y;suppress=false;clearPress();timer=setTimeout(function(){timer=null;open();},600);}'
-        'function move(x,y,e){if(timer&&(Math.abs(x-sx)>10||Math.abs(y-sy)>10)){clearPress();}'
-        'if(x-sx<-60&&Math.abs(y-sy)<50){if(e&&e.cancelable&&e.preventDefault)e.preventDefault();open();}}'
+        'function openDelete(){longDone=true;suppress=true;clearPress();requestDelete(name,item.getAttribute("data-state")||"ACTIVE");}'
+        'function copyLong(){longDone=true;suppress=true;clearPress();copyName(name);}'
+        'function start(x,y){sx=x;sy=y;suppress=false;longDone=false;clearPress();timer=setTimeout(function(){timer=null;copyLong();},600);}'
+        'function move(x,y,e){if(longDone)return;if(timer&&(Math.abs(x-sx)>10||Math.abs(y-sy)>10)){clearPress();}'
+        'if(x-sx<-60&&Math.abs(y-sy)<50){if(e&&e.cancelable&&e.preventDefault)e.preventDefault();openDelete();}}'
         'function end(){clearPress();setTimeout(function(){suppress=false;},250);}'
         'item.addEventListener("touchstart",function(e){if(fromCopy(e))return;var t=e.touches&&e.touches[0]?e.touches[0]:e;start(t.clientX,t.clientY);},{passive:true});'
         'item.addEventListener("touchmove",function(e){if(fromCopy(e))return;var t=e.touches&&e.touches[0]?e.touches[0]:e;move(t.clientX,t.clientY,e);},{passive:false});'
@@ -285,11 +313,25 @@ def delete_dialog(csrf: str) -> str:
         'item.addEventListener("mousedown",function(e){if(fromCopy(e))return;start(e.clientX,e.clientY);});'
         'item.addEventListener("mousemove",function(e){if(timer)move(e.clientX,e.clientY,e);});'
         'item.addEventListener("mouseup",end);item.addEventListener("mouseleave",end);'
-        'item.addEventListener("contextmenu",function(e){if(fromCopy(e))return;e.preventDefault();open();});'
+        'item.addEventListener("contextmenu",function(e){if(fromCopy(e))return;e.preventDefault();if(!longDone)copyLong();});'
         'var a=item.querySelector("a");'
         'if(a)a.addEventListener("click",function(e){if(suppress){e.preventDefault();suppress=false;}});'
         '}'
         'Array.prototype.forEach.call(items,bind);'
+        'var named=document.querySelectorAll("[data-copy-name]");'
+        'function bindName(el){'
+        'var nm=el.getAttribute("data-copy-name")||"";var t=null;var sx=0;var sy=0;var done=false;'
+        'function clear(){if(t){clearTimeout(t);t=null;}}'
+        'function fire(){if(done)return;done=true;clear();copyName(nm);}'
+        'el.addEventListener("touchstart",function(e){var p=e.touches&&e.touches[0]?e.touches[0]:e;done=false;clear();sx=p.clientX;sy=p.clientY;t=setTimeout(fire,600);},{passive:true});'
+        'el.addEventListener("touchmove",function(e){var p=e.touches&&e.touches[0]?e.touches[0]:e;if(t&&(Math.abs(p.clientX-sx)>10||Math.abs(p.clientY-sy)>10))clear();},{passive:true});'
+        'el.addEventListener("touchend",clear);el.addEventListener("touchcancel",clear);'
+        'el.addEventListener("mousedown",function(e){done=false;clear();sx=e.clientX;sy=e.clientY;t=setTimeout(fire,600);});'
+        'el.addEventListener("mousemove",function(e){if(t&&(Math.abs(e.clientX-sx)>10||Math.abs(e.clientY-sy)>10))clear();});'
+        'el.addEventListener("mouseup",clear);el.addEventListener("mouseleave",clear);'
+        'el.addEventListener("contextmenu",function(e){e.preventDefault();fire();});'
+        '}'
+        'Array.prototype.forEach.call(named,bindName);'
         'document.addEventListener("click",function(e){if(!dlg.hidden&&e.target===dlg)closeDelete();});'
         '})();</script>'
     )
@@ -301,7 +343,8 @@ def delete_dialog(csrf: str) -> str:
         '<div class="modal-actions">'
         '<button type="button" class="secondary" id="deleteCancel" data-no-loading>Cancel</button>'
         '<button type="button" class="danger" id="deleteOk" data-no-loading>OK</button>'
-        '</div></div></div>' + script
+        '</div></div></div>'
+        '<div id="copyToast" hidden role="status" aria-live="polite"></div>' + script
     )
 
 
@@ -557,7 +600,7 @@ class App:
         quoted = urllib.parse.quote(name, safe="")
         inner += (
             f'<p><a href="/">← All secrets</a></p><div class="card">'
-            f'<div class="secret-head"><p><strong>{esc(info.name)}</strong></p>'
+            f'<div class="secret-head"><p><strong class="copy-name" data-copy-name="{esc(info.name)}">{esc(info.name)}</strong></p>'
             f'<button type="button" class="small secondary copy-secret" '
             f'data-copy-secret="{esc(name)}" data-no-loading>Copy</button></div>'
             f'<p>{esc(info.description or "No description.")}</p>'
@@ -605,7 +648,7 @@ class App:
                 )
             inner += "</div>"
         inner += delete_dialog(csrf)
-        return html_response(page(info.name, inner, csrf=csrf, user=identity))
+        return html_response(page(info.name, inner, csrf=csrf, user=identity, title_copy_name=info.name))
 
     def _value_page(self, req: Request, name: str, csrf: str, identity: str) -> Response:
         try:
