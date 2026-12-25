@@ -51,8 +51,15 @@ button.secondary{background:#5f6b7a}button.small{width:auto;padding:.3rem .6rem;
 pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:.7rem;border-radius:6px;max-height:60vh;overflow:auto}
 .msg{padding:.7rem;border-radius:6px;margin:.8rem 0}.ok{background:#e7f4ea;border:1px solid #9fd0aa}.warn{background:#fff4d6;border:1px solid #e0b84a}
 .err{background:#fde8e8;border:1px solid #e09a9a}.muted{color:#5f6b7a;font-size:.9rem}
-table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #e1e5ea;vertical-align:top}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.5rem .35rem;border-bottom:1px solid #e1e5ea;vertical-align:top}
 form.inline{display:inline}
+.toolbar{display:flex;gap:.5rem;align-items:center;margin:1rem 0;flex-wrap:wrap}
+.toolbar input[type=search]{flex:1;min-width:11rem;width:auto;margin-top:0}
+.toolbar button{width:auto;margin-top:0}
+.secret-desc{display:block;color:#5f6b7a;font-size:.85rem;margin-top:.15rem;overflow-wrap:anywhere}
+.secret-meta{white-space:nowrap}
+[hidden]{display:none!important}
+@media(max-width:34rem){.list-table th,.list-table td{font-size:.86rem}.hide-sm{display:none}}
 """
 
 
@@ -249,16 +256,26 @@ class App:
         )
         return html_response(rendered, status)
 
-    def _vault_failure(self, exc: VaultError, csrf: Optional[str] = None) -> Response:
+    def _vault_failure(
+        self, exc: VaultError, csrf: Optional[str] = None, identity: str = ""
+    ) -> Response:
+        code = (exc.code or "VaultError")[:80]
+        log.warning("vault request failed status=%s code=%s", exc.status, code)
         if exc.status == 404:
-            return self._error(404, "Not found", "The secret was not found in the vault.", csrf=csrf)
+            return self._error(
+                404,
+                "Vault not found",
+                f"The vault answered {code} (HTTP 404). The secret may not exist, or the service identity may lack the read secret-versions grant.",
+                csrf=csrf,
+                identity=identity,
+            )
         if exc.status == 409:
-            return self._error(409, "Conflict", "The vault refused the change: a conflict exists.", csrf=csrf)
+            return self._error(409, "Conflict", "The vault refused the change: a conflict exists.", csrf=csrf, identity=identity)
         if exc.status == 400:
-            return self._error(400, "Rejected", "The vault rejected the request.", csrf=csrf)
+            return self._error(400, "Rejected", "The vault rejected the request.", csrf=csrf, identity=identity)
         if exc.status in (401, 403):
-            return self._error(502, "Vault refused", "The vault refused the service's identity.", csrf=csrf)
-        return self._error(502, "Vault error", "The vault request failed.", csrf=csrf)
+            return self._error(502, "Vault refused", "The vault refused the service's identity.", csrf=csrf, identity=identity)
+        return self._error(502, "Vault error", f"The vault request failed ({code}).", csrf=csrf, identity=identity)
 
     def _value_from_form(
         self,
@@ -312,7 +329,7 @@ class App:
         try:
             secrets = self.vault.list_secrets()
         except VaultError as exc:
-            return self._vault_failure(exc, csrf)
+            return self._vault_failure(exc, csrf, identity)
         notice = self._known_notice(req)
         inner = ""
         if notice:
@@ -320,16 +337,30 @@ class App:
         rows = []
         for item in secrets:
             quoted = urllib.parse.quote(item.name, safe="")
-            version = "" if item.current_version_number is None else str(item.current_version_number)
+            version = "—" if item.current_version_number is None else str(item.current_version_number)
+            description = item.description or "No description"
+            created = (item.time_created or "").replace("T", " ")[:19] or "—"
+            state = item.lifecycle_state or "ACTIVE"
+            filter_text = " ".join((item.name, item.description or "", state, version)).casefold()
             rows.append(
-                f'<tr><td><a href="/secrets/{quoted}">{esc(item.name)}</a><br>'
-                f'<span class="muted">{esc(item.description)}</span></td>'
-                f'<td>{esc(item.lifecycle_state)}</td><td>{esc(version)}</td></tr>'
+                f'<tr data-filter="{esc(filter_text)}"><td><a href="/secrets/{quoted}">{esc(item.name)}</a>'
+                f'<span class="secret-desc">{esc(description)}</span></td>'
+                f'<td class="secret-meta">{esc(state)}</td><td class="secret-meta">{esc(version)}</td>'
+                f'<td class="secret-meta hide-sm">{esc(created)}</td></tr>'
             )
         if rows:
             inner += (
-                '<div class="card"><table><thead><tr><th>Secret</th><th>State</th><th>Version</th>'
-                "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+                '<div class="toolbar">'
+                '<input id="secretFilter" type="search" placeholder="Filter secrets by name or description" '
+                'aria-label="Filter secrets" autocomplete="off" autocapitalize="off">'
+                '<button id="secretFilterClear" class="secondary" type="button" hidden>Clear</button>'
+                f'<span id="secretFilterCount" class="muted">{len(rows)} secret{"s" if len(rows) != 1 else ""}</span>'
+                '</div>'
+                '<div class="card"><table class="list-table"><thead><tr><th>Secret</th><th>State</th>'
+                '<th>Version</th><th class="hide-sm">Created</th></tr></thead><tbody>'
+                + "".join(rows)
+                + '<tr id="secretNoMatches" hidden><td colspan="4">No secrets match this filter.</td></tr>'
+                '</tbody></table></div>'
             )
         else:
             inner += '<div class="card">No active secrets in this vault.</div>'
@@ -344,19 +375,34 @@ class App:
             '<label>or upload a file<input type="file" name="file"></label>'
             '<button type="submit">Create secret</button></form></div>'
         )
+        if rows:
+            inner += (
+                '<script>(function(){var f=document.getElementById("secretFilter");'
+                'var c=document.getElementById("secretFilterClear");'
+                'var n=document.getElementById("secretFilterCount");'
+                'var none=document.getElementById("secretNoMatches");'
+                'var rows=Array.prototype.slice.call(document.querySelectorAll("tr[data-filter]"));'
+                'function apply(){var q=(f.value||"").trim().toLowerCase();var shown=0;'
+                'rows.forEach(function(r){var hit=!q||(r.getAttribute("data-filter")||"").indexOf(q)>=0;'
+                'r.hidden=!hit;if(hit)shown++;});'
+                'n.textContent=q?(shown+" of "+rows.length+" match"):(rows.length+" secret"+(rows.length===1?"":"s"));'
+                'c.hidden=!q;if(none)none.hidden=shown>0||rows.length===0;}'
+                'f.addEventListener("input",apply);'
+                'c.addEventListener("click",function(){f.value="";apply();f.focus();});apply();})();</script>'
+            )
         return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=identity))
 
     def _detail_page(self, req: Request, name: str, csrf: str, identity: str) -> Response:
         try:
             info = self.vault.get_secret(name)
         except VaultError as exc:
-            return self._vault_failure(exc, csrf)
+            return self._vault_failure(exc, csrf, identity)
         if info is None:
-            return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf)
+            return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf, identity=identity)
         try:
             versions = self.vault.list_versions(info.id)
         except VaultError as exc:
-            return self._vault_failure(exc, csrf)
+            return self._vault_failure(exc, csrf, identity)
         notice = self._known_notice(req)
         inner = ""
         if notice:
@@ -368,9 +414,10 @@ class App:
         inner += (
             f'<p><a href="/">← All secrets</a></p><div class="card">'
             f'<p><strong>{esc(info.name)}</strong></p>'
-            f'<p>{esc(info.description)}</p>'
-            f'<p class="muted">State {esc(info.lifecycle_state)} · current version '
-            f'{esc(info.current_version_number)}</p>'
+            f'<p>{esc(info.description or "No description.")}</p>'
+            f'<p class="muted">State {esc(info.lifecycle_state or "ACTIVE")} · current version '
+            f'{esc(info.current_version_number if info.current_version_number is not None else "unknown")} · '
+            f'created {esc((info.time_created or "unknown").replace("T", " ")[:19])}</p>'
             f'<p><a href="/secrets/{quoted}/value">Reveal latest</a> · '
             f'<a href="/secrets/{quoted}/value?download=1">Download latest</a></p></div>'
         )
@@ -413,9 +460,9 @@ class App:
         try:
             info = self.vault.get_secret(name)
         except VaultError as exc:
-            return self._vault_failure(exc, csrf)
+            return self._vault_failure(exc, csrf, identity)
         if info is None:
-            return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf)
+            return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf, identity=identity)
         version_raw = self._query_one(req, "version")
         version: Optional[int] = None
         if version_raw:
@@ -425,7 +472,7 @@ class App:
         try:
             data, number = self.vault.get_value(info.id, version)
         except VaultError as exc:
-            return self._vault_failure(exc, csrf)
+            return self._vault_failure(exc, csrf, identity)
         quoted = urllib.parse.quote(name, safe="")
         if self._query_one(req, "download") in ("1", "true", "yes"):
             filename = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "secret"
@@ -515,7 +562,7 @@ class App:
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("Content-Length", str(len(response.body)))

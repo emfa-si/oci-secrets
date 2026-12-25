@@ -257,6 +257,9 @@ class WebTests(unittest.TestCase):
         self.assertEqual(listing.status, 200)
         self.assertIn(b"pr-sec-a", listing.body)
         self.assertIn(b"javi@legido.com", listing.body)
+        self.assertIn(b"Filter secrets by name or description", listing.body)
+        self.assertIn(b"secretFilterCount", listing.body)
+        self.assertIn(b"No secrets match this filter", listing.body)
         self.assertNotIn(b"DO-NOT-SHOW-LIST", listing.body)
 
         secret_text = "line1\nline2 & <tag>"
@@ -295,6 +298,18 @@ class WebTests(unittest.TestCase):
         self.assertEqual(download.status, 200)
         self.assertEqual(download.body, secret_text.encode())
         self.assertIn("attachment", download.headers["Content-Disposition"])
+
+    def test_list_shows_description_version_state_and_filter_fields(self):
+        self.seed("pr-sec-meta", b"value", description="GitHub App PEM")
+        token, _ = self.login()
+        listing = self.get("/", cookie=token)
+        self.assertEqual(listing.status, 200)
+        self.assertIn(b"GitHub App PEM", listing.body)
+        self.assertIn(b'data-filter="', listing.body)
+        self.assertIn(b"<th>Version</th>", listing.body)
+        self.assertIn(b"<td class=\"secret-meta\">1</td>", listing.body)
+        self.assertIn(b"secretFilter", listing.body)
+        self.assertIn("script-src 'unsafe-inline'", listing.headers["Content-Security-Policy"])
 
     def test_upload_pem_is_byte_identical_in_vault_mirror_and_download(self):
         token, csrf = self.login()

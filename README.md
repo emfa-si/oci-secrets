@@ -30,7 +30,7 @@ Any agent whose GitHub App installation holds write permission commits and merge
 ## What it does
 
 - `GET /healthz` — unauthenticated 200 `ok` for probes.
-- `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
+- `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE with `prompt=login`, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
 - `GET /` — list the configured vault's active secrets and a create form; values never appear in the list.
 - `POST /secrets` — create a secret from pasted text or one uploaded file (for example a GitHub App `.pem`).
 - `GET /secrets/<name>` — metadata, version list, mirror status, add-version form.
@@ -75,6 +75,8 @@ Open `http://127.0.0.1:8080/` locally; in the cluster it is served at
 | `OIDC_SCOPES` | no | `openid profile email` | Authorization request scopes. |
 | `OIDC_TOKEN_AUTH_METHOD` | no | `auto` | `auto`, `basic`, `post` or `none`. |
 | `OIDC_ALGORITHMS` | no | `RS256` | Allowed ID-token signing algorithms. |
+| `OIDC_PROMPT` | no | `login` | OIDC `prompt` value; `login` forces the Oracle login/MFA page on every authorization. Empty disables. |
+| `OIDC_MAX_AGE` | no | — | Optional `max_age` in seconds (`0` forces fresh authentication). |
 | `OIDC_DISCOVERY_URL` | no | issuer + `/.well-known/openid-configuration` | Discovery document override. |
 | `OIDC_AUTHORIZATION_URL` | no | discovered / Oracle default | Authorization endpoint override. |
 | `OIDC_TOKEN_URL` | no | discovered / Oracle default | Token endpoint override. |
@@ -117,6 +119,6 @@ The exact `arch-k3s` patch (including `tlsoption.yaml`, the `vpn-only` middlewar
 
 ## What is verified and what is not
 
-Verified with the canonical command (`python3 -m unittest discover -s tests -t . -v`, `make test` target): 54 tests cover config validation, OIDC state/PKCE/ID-token verification/allowlist, session/CSRF, OCI SDK wrapper against fake clients, Kubernetes client against a local HTTP stub, mirror behaviour, and the web app end to end over a real local HTTP server including exact PEM/binary round-trips and log redaction.
+Verified with the canonical command (`python3 -m unittest discover -s tests -t . -v`, `make test` target): 57 tests cover config validation, OIDC state/PKCE/ID-token verification/allowlist, session/CSRF, OCI SDK wrapper against fake clients, Kubernetes client against a local HTTP stub, mirror behaviour, and the web app end to end over a real local HTTP server including exact PEM/binary round-trips and log redaction.
 
 Not verified in this container: a live OCI Vault call (no OCI session), an image build (no Docker), and the cluster deployment (no cluster credentials at implementation time). Those are proved by the Dionis task and after the image is built and pinned by digest.

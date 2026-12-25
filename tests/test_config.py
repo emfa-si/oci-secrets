@@ -26,6 +26,8 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(cfg.oidc_client_secret)
         self.assertEqual(cfg.oidc_scopes, "openid profile email")
         self.assertEqual(cfg.oidc_token_auth_method, "auto")
+        self.assertEqual(cfg.oidc_prompt, "login")
+        self.assertIsNone(cfg.oidc_max_age)
         self.assertEqual(cfg.max_upload_bytes, 4096)
         self.assertFalse(cfg.cookie_secure)
         self.assertIsNone(cfg.k8s_mirror_namespace)
@@ -67,6 +69,14 @@ class ConfigTests(unittest.TestCase):
             load_config(env)
         env = base_env(self.tmpdir)
         env["OIDC_ALGORITHMS"] = "none"
+        with self.assertRaises(ConfigError):
+            load_config(env)
+        env = base_env(self.tmpdir)
+        env["OIDC_PROMPT"] = "whatever"
+        with self.assertRaises(ConfigError):
+            load_config(env)
+        env = base_env(self.tmpdir)
+        env["OIDC_MAX_AGE"] = "-1"
         with self.assertRaises(ConfigError):
             load_config(env)
 

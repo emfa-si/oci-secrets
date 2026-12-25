@@ -186,7 +186,23 @@ class OciVaultClient(VaultClient):
             state = getattr(raw, "lifecycle_state", None)
             if state is not None and str(state).upper() != "ACTIVE":
                 continue
-            secrets.append(_secret_info(raw))
+            info = _secret_info(raw)
+            # ListSecrets returns SecretSummary without current_version_number; GetSecret
+            # supplies it (and the full description) for the console list.
+            if info.id and info.current_version_number is None:
+                try:
+                    full = self._vaults.get_secret(info.id).data
+                except Exception:  # noqa: BLE001 - list still works without enrichment
+                    full = None
+                if full is not None:
+                    enriched = _secret_info(full)
+                    info = enriched if enriched.name else SecretInfo(
+                        info.id, info.name, enriched.description or info.description,
+                        enriched.lifecycle_state or info.lifecycle_state,
+                        enriched.current_version_number, enriched.time_created or info.time_created,
+                        enriched.time_updated or info.time_updated,
+                    )
+            secrets.append(info)
         return sorted(secrets, key=lambda item: item.name)
 
     def get_secret(self, name: str) -> Optional[SecretInfo]:
@@ -206,7 +222,22 @@ class OciVaultClient(VaultClient):
             vault = getattr(raw, "vault_id", None)
             if vault is not None and vault != self.vault_id:
                 continue
-            return _secret_info(raw)
+            summary = _secret_info(raw)
+            try:
+                full = self._vaults.get_secret(summary.id).data
+            except Exception as exc:  # noqa: BLE001
+                raise self._wrap(exc) from None
+            if full is not None:
+                enriched = _secret_info(full)
+                if enriched.name:
+                    return enriched
+                return SecretInfo(
+                    summary.id, summary.name, enriched.description or summary.description,
+                    enriched.lifecycle_state or summary.lifecycle_state,
+                    enriched.current_version_number, enriched.time_created or summary.time_created,
+                    enriched.time_updated or summary.time_updated,
+                )
+            return summary
         return None
 
     def list_versions(self, secret_id: str) -> List[VersionInfo]:
