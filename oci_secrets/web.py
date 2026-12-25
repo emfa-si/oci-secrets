@@ -59,9 +59,12 @@ form.inline{display:inline}
 .search-row a.plus{display:flex;align-items:center;justify-content:center;width:2.75rem;height:2.75rem;flex:0 0 auto;border-radius:50%;background:#0b57d0;color:#fff;text-decoration:none;font-size:1.75rem;line-height:1;font-weight:600}
 .list-meta{display:flex;gap:.5rem;align-items:center;margin:.25rem 0 .75rem;min-height:1.5rem}
 .list-meta button{width:auto;margin:0;padding:.3rem .65rem}
-.secret-item{padding:.75rem .9rem;border-bottom:1px solid #e1e5ea;overflow-wrap:anywhere;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.secret-item{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.75rem .9rem;border-bottom:1px solid #e1e5ea;overflow-wrap:anywhere;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .secret-item:last-child{border-bottom:0}
-.secret-item a{font-weight:600;text-decoration:none}
+.secret-item a{font-weight:600;text-decoration:none;min-width:0;overflow-wrap:anywhere}
+.copy-secret{width:auto;flex:0 0 auto;margin:0;padding:.35rem .65rem;white-space:nowrap}
+.secret-head{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
+.secret-head p{margin:0}
 .secret-item.creating{background:#fff4d6}
 .secret-item.creating a{color:#7a4b00}
 #secretNoMatches{margin:0;border-radius:0}
@@ -121,6 +124,36 @@ def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> 
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             f'<button class="small secondary" type="submit">Log out</button></form></p>'
         )
+    copy_script = (
+        '<script>(function(){'
+        'function fallback(text){var ta=document.createElement("textarea");ta.value=text;'
+        'ta.setAttribute("readonly","");ta.style.position="fixed";ta.style.top="-1000px";'
+        'ta.style.opacity="0";document.body.appendChild(ta);ta.focus();ta.select();'
+        'try{ta.setSelectionRange(0,ta.value.length);}catch(e){}'
+        'var ok=false;try{ok=document.execCommand("copy");}catch(e){}'
+        'document.body.removeChild(ta);return ok;}'
+        'function copyText(text){try{if(navigator.clipboard&&window.isSecureContext){'
+        'return navigator.clipboard.writeText(text).then(function(){return true;},function(){return fallback(text);});}}catch(e){}'
+        'return Promise.resolve(fallback(text));}'
+        'function flash(btn,msg){var orig=btn.getAttribute("data-label")||"Copy";'
+        'btn.textContent=msg;clearTimeout(btn._copyTimer);'
+        'btn._copyTimer=setTimeout(function(){btn.textContent=orig;},1500);}'
+        'var btns=document.querySelectorAll(".copy-secret");'
+        'Array.prototype.forEach.call(btns,function(btn){'
+        'btn.setAttribute("data-label",btn.textContent);'
+        'btn.addEventListener("click",function(e){e.preventDefault();e.stopPropagation();'
+        'if(btn.disabled)return;var name=btn.getAttribute("data-copy-secret")||"";'
+        'btn.disabled=true;'
+        'fetch("/secrets/"+encodeURIComponent(name)+"/value?raw=1",{method:"GET",credentials:"same-origin",cache:"no-store"})'
+        '.then(function(r){if(!r.ok)throw new Error("http");'
+        'var ct=r.headers.get("content-type")||"";'
+        'if(ct.indexOf("text/plain")!==0&&ct.indexOf("application/octet-stream")!==0)throw new Error("type");'
+        'return r.text();})'
+        '.then(function(text){return copyText(text);})'
+        '.then(function(ok){btn.disabled=false;flash(btn,ok===false?"Copy failed":"Copied");})'
+        '.catch(function(){btn.disabled=false;flash(btn,"Copy failed");});});});'
+        '})();</script>'
+    )
     loading_script = (
         '<script>(function(){var o=document.getElementById("loadingOverlay");if(!o)return;'
         'function show(){o.hidden=false;}'
@@ -138,7 +171,7 @@ def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> 
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         f"<title>{esc(title)} — secrets</title><style>{STYLE}</style></head>"
         f"<body><div id=\"loadingOverlay\" hidden role=\"status\" aria-live=\"polite\">Loading…</div>"
-        f"<main>{nav}<h1>{esc(title)}</h1>{inner}</main>{loading_script}</body></html>"
+        f"<main>{nav}<h1>{esc(title)}</h1>{inner}</main>{loading_script}{copy_script}</body></html>"
     )
 
 
@@ -229,6 +262,7 @@ def delete_dialog(csrf: str) -> str:
         'if(btn)btn.addEventListener("click",function(){requestDelete(btn.getAttribute("data-delete-secret")||"",btn.getAttribute("data-secret-state")||"ACTIVE");});'
         'var items=document.querySelectorAll(".secret-item[data-secret-name]");'
         'function bind(item){'
+        'function fromCopy(e){return !!(e.target&&e.target.closest&&e.target.closest(".copy-secret"));}'
         'var name=item.getAttribute("data-secret-name");var timer=null;var sx=0;var sy=0;var suppress=false;'
         'function clearPress(){if(timer){clearTimeout(timer);timer=null;}}'
         'function open(){suppress=true;clearPress();requestDelete(name,item.getAttribute("data-state")||"ACTIVE");}'
@@ -236,13 +270,13 @@ def delete_dialog(csrf: str) -> str:
         'function move(x,y,e){if(timer&&(Math.abs(x-sx)>10||Math.abs(y-sy)>10)){clearPress();}'
         'if(x-sx<-60&&Math.abs(y-sy)<50){if(e&&e.cancelable&&e.preventDefault)e.preventDefault();open();}}'
         'function end(){clearPress();setTimeout(function(){suppress=false;},250);}'
-        'item.addEventListener("touchstart",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;start(t.clientX,t.clientY);},{passive:true});'
-        'item.addEventListener("touchmove",function(e){var t=e.touches&&e.touches[0]?e.touches[0]:e;move(t.clientX,t.clientY,e);},{passive:false});'
+        'item.addEventListener("touchstart",function(e){if(fromCopy(e))return;var t=e.touches&&e.touches[0]?e.touches[0]:e;start(t.clientX,t.clientY);},{passive:true});'
+        'item.addEventListener("touchmove",function(e){if(fromCopy(e))return;var t=e.touches&&e.touches[0]?e.touches[0]:e;move(t.clientX,t.clientY,e);},{passive:false});'
         'item.addEventListener("touchend",end);item.addEventListener("touchcancel",end);'
-        'item.addEventListener("mousedown",function(e){start(e.clientX,e.clientY);});'
+        'item.addEventListener("mousedown",function(e){if(fromCopy(e))return;start(e.clientX,e.clientY);});'
         'item.addEventListener("mousemove",function(e){if(timer)move(e.clientX,e.clientY,e);});'
         'item.addEventListener("mouseup",end);item.addEventListener("mouseleave",end);'
-        'item.addEventListener("contextmenu",function(e){e.preventDefault();open();});'
+        'item.addEventListener("contextmenu",function(e){if(fromCopy(e))return;e.preventDefault();open();});'
         'var a=item.querySelector("a");'
         'if(a)a.addEventListener("click",function(e){if(suppress){e.preventDefault();suppress=false;}});'
         '}'
@@ -431,7 +465,9 @@ class App:
             rows.append(
                 f'<div class="secret-item{creating}" data-secret-name="{esc(item.name)}" '
                 f'data-state="{esc(state)}" data-filter="{esc(item.name.casefold())}">'
-                f'<a href="/secrets/{quoted}">{esc(item.name)}</a></div>'
+                f'<a href="/secrets/{quoted}">{esc(item.name)}</a>'
+                f'<button type="button" class="small secondary copy-secret" '
+                f'data-copy-secret="{esc(item.name)}" data-no-loading>Copy</button></div>'
             )
         inner += (
             '<div class="search-row">'
@@ -512,7 +548,9 @@ class App:
         quoted = urllib.parse.quote(name, safe="")
         inner += (
             f'<p><a href="/">← All secrets</a></p><div class="card">'
-            f'<p><strong>{esc(info.name)}</strong></p>'
+            f'<div class="secret-head"><p><strong>{esc(info.name)}</strong></p>'
+            f'<button type="button" class="small secondary copy-secret" '
+            f'data-copy-secret="{esc(name)}" data-no-loading>Copy</button></div>'
             f'<p>{esc(info.description or "No description.")}</p>'
             f'<p class="muted">State {esc(info.lifecycle_state or "ACTIVE")} · current version '
             f'{esc(info.current_version_number if info.current_version_number is not None else "unknown")} · '
@@ -578,6 +616,12 @@ class App:
         except VaultError as exc:
             return self._vault_failure(exc, csrf, identity)
         quoted = urllib.parse.quote(name, safe="")
+        if self._query_one(req, "raw") in ("1", "true", "yes"):
+            return Response(
+                200,
+                data,
+                {"Content-Type": "text/plain; charset=utf-8"},
+            )
         if self._query_one(req, "download") in ("1", "true", "yes"):
             filename = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "secret"
             return Response(
@@ -683,7 +727,7 @@ class App:
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("Content-Length", str(len(response.body)))

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3 — 2026-12-25
+
+- Copy secret value from the landing list (Copy button on the same line, right of the secret name) and from the top of the secret detail view. The value is fetched on click from `GET /secrets/<name>/value?raw=1` with a no-store response and copied via the Clipboard API with a fallback.
+
 ## 0.2.2 — 2026-12-25
 
 - Show newly created secrets immediately (list and detail accept CREATING state).

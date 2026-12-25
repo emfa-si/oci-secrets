@@ -31,17 +31,18 @@ Any agent whose GitHub App installation holds write permission commits and merge
 
 - `GET /healthz` — unauthenticated 200 `ok` for probes.
 - `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE with `prompt=login`, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
-- `GET /` — list secret names (clickable); free-text filter and a + button leading to `GET /new`; values never appear in the list.
+- `GET /` — list secret names (clickable) with a **Copy** button on the same line (value fetched on click); free-text filter and a + button leading to `GET /new`; values never appear in the list HTML.
 - `GET /new` — create-secret form.
 - `POST /secrets` — create a secret from pasted text or one uploaded file (for example a GitHub App `.pem`).
 - `GET /secrets/<name>` — metadata, version list, mirror status, add-version form.
 - `POST /secrets/<name>/versions` — add a new version from text or file upload.
 - `GET /secrets/<name>/value?version=N` — reveal or download (`download=1`) a version.
+- `GET /secrets/<name>/value?raw=1` — authenticated plain-text current value used by the **Copy** buttons on the list and detail pages.
 - `POST /secrets/<name>/delete` — schedule the vault secret for deletion (OCI retention, 2 days) and delete its managed Kubernetes mirror Secret; landing exposes this by long-press or swipe-left with an OK/Cancel dialog and the detail page has a red **Delete secret** button.
 
 OCI Vault content is always `BASE64` on the wire; the service encodes submitted bytes and decodes on read so a PEM round-trips byte-identically. Values are never logged, never echoed after a failed write and never included in an error page.
 
-When `K8S_MIRROR_NAMESPACE` is set, every saved secret is also upserted into a Kubernetes Secret in that namespace (same name, key `value`, labels `emfa.si/managed-by=secrets`, annotations `emfa.si/vault-secret` and `emfa.si/rotated-at`). `K8S_SYNC_TARGETS` adds explicit mappings to other namespaces/keys. The mirror refuses to overwrite any Secret that does not carry the managed label and never deletes one; a mirror failure leaves the vault write in place and is shown on the secret page.
+When `K8S_MIRROR_NAMESPACE` is set, every saved secret is also upserted into a Kubernetes Secret in that namespace (same name, key `value`, labels `emfa.si/managed-by=secrets`, annotations `emfa.si/vault-secret` and `emfa.si/rotated-at`). `K8S_SYNC_TARGETS` adds explicit mappings to other namespaces/keys. The mirror refuses to overwrite or delete any Secret that does not carry the managed label; deleting a vault secret removes its managed mirror Secret. A mirror failure leaves the vault write in place and is shown on the secret page.
 
 ## Prerequisites
 

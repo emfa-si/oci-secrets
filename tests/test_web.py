@@ -321,6 +321,34 @@ class WebTests(unittest.TestCase):
         self.assertIn(b'id="loadingOverlay"', listing.body)
         self.assertIn("script-src 'unsafe-inline'", listing.headers["Content-Security-Policy"])
 
+    def test_copy_buttons_and_raw_value_endpoint(self):
+        self.seed("pr-sec-copy", b"copy-secret-value")
+        token, _ = self.login()
+        listing = self.get("/", cookie=token)
+        self.assertEqual(listing.status, 200)
+        self.assertIn(b'data-copy-secret="pr-sec-copy"', listing.body)
+        self.assertIn(b'class="small secondary copy-secret"', listing.body)
+        self.assertIn(b"navigator.clipboard", listing.body)
+        self.assertIn(b"/value?raw=1", listing.body)
+        self.assertIn("connect-src 'self'", listing.headers["Content-Security-Policy"])
+        self.assertNotIn(b"copy-secret-value", listing.body)
+
+        detail = self.get("/secrets/pr-sec-copy", cookie=token)
+        self.assertEqual(detail.status, 200)
+        self.assertIn(b'class="secret-head"', detail.body)
+        self.assertIn(b'data-copy-secret="pr-sec-copy"', detail.body)
+        self.assertNotIn(b"copy-secret-value", detail.body)
+
+        raw = self.get("/secrets/pr-sec-copy/value?raw=1", cookie=token)
+        self.assertEqual(raw.status, 200)
+        self.assertEqual(raw.body, b"copy-secret-value")
+        self.assertTrue(raw.headers["Content-Type"].startswith("text/plain"))
+        self.assertEqual(raw.headers["Cache-Control"], "no-store")
+
+        anonymous = self.get("/secrets/pr-sec-copy/value?raw=1")
+        self.assertEqual(anonymous.status, 303)
+        self.assertEqual(anonymous.headers["Location"], "/auth/login")
+
     def test_new_secret_page_has_form_and_is_authenticated(self):
         response = self.get("/new")
         self.assertEqual(response.status, 303)
