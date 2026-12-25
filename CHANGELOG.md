@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6 — 2026-12-25
+
+- Sync targets use `PATCH` (`application/merge-patch+json`) on managed Secrets so the console needs only the `get/list/create/patch` RBAC set on each named target (no `update` verb). The background mirror reconciles once at startup instead of waiting one full interval.
+
 ## 0.2.5 — 2026-12-25
 
 - Add web app icon set and PWA metadata: `apple-touch-icon` 180x180, favicons, 192/512 icons, SVG, `site.webmanifest`, and page-head links/theme-color. Assets are served unauthenticated for iOS Add to Home Screen.

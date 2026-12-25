@@ -124,6 +124,17 @@ class MirrorTests(unittest.TestCase):
         self.assertIn(("corp-secrets", "pr-sec-a"), self.kube.secrets)
         self.assertIsNone(mirror._thread)
 
+    def test_background_thread_reconciles_before_first_wait(self):
+        mirror = Mirror(self.vault, self.kube, mirror_namespace="corp-secrets")
+        mirror.start_background(60)
+        try:
+            deadline = time.time() + 1.0
+            while time.time() < deadline and ("corp-secrets", "pr-sec-a") not in self.kube.secrets:
+                time.sleep(0.01)
+        finally:
+            mirror.stop_background()
+        self.assertIn(("corp-secrets", "pr-sec-a"), self.kube.secrets)
+
     def test_vault_error_in_mirror_is_reported(self):
         from oci_secrets.vault import VaultError
 

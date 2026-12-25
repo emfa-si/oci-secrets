@@ -72,20 +72,28 @@ def make_handler(state):
             del state.secrets[name]
             return self._send(200, {"status": "Success"})
 
-        def do_PUT(self):
+        def do_PATCH(self):
             body = self._read_json()
-            state.requests.append(("PUT", self.path, dict(self.headers), body))
+            state.requests.append(("PATCH", self.path, dict(self.headers), body))
             if not self._auth():
                 return self._send(401, {"reason": "Unauthorized"})
-            name = body["metadata"]["name"]
+            parts = self.path.strip("/").split("/")
+            name = parts[-1]
             existing = state.secrets.get(name)
             if existing is None:
                 return self._send(404, {"reason": "NotFound"})
-            if body["metadata"].get("resourceVersion") != existing["metadata"]["resourceVersion"]:
-                return self._send(409, {"reason": "Conflict"})
-            body["metadata"]["resourceVersion"] = "2"
-            state.secrets[name] = body
-            return self._send(200, body)
+            meta = body.get("metadata") or {}
+            labels = dict(existing.get("metadata", {}).get("labels") or {})
+            labels.update(meta.get("labels") or {})
+            annotations = dict(existing.get("metadata", {}).get("annotations") or {})
+            annotations.update(meta.get("annotations") or {})
+            data = dict(existing.get("data") or {})
+            data.update(body.get("data") or {})
+            existing.setdefault("metadata", {})["labels"] = labels
+            existing["metadata"]["annotations"] = annotations
+            existing["metadata"]["resourceVersion"] = "2"
+            existing["data"] = data
+            return self._send(200, existing)
 
     return Handler
 
@@ -157,7 +165,8 @@ class KubeClientTests(unittest.TestCase):
         self.assertEqual(stored["metadata"]["labels"]["keep"], "yes")
         self.assertEqual(stored["metadata"]["labels"]["emfa.si/tier"], "t1p")
         self.assertEqual(stored["metadata"]["annotations"]["old"], "kept")
-        self.assertEqual([req[0] for req in self.state.requests], ["GET", "GET", "PUT"])
+        self.assertEqual([req[0] for req in self.state.requests], ["GET", "GET", "PATCH"])
+        self.assertEqual(self.state.requests[-1][2]["Content-Type"], "application/merge-patch+json")
 
     def test_unmanaged_secret_is_never_overwritten(self):
         self.state.secrets["cert-manager-tls"] = {
@@ -182,7 +191,7 @@ class KubeClientTests(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, "UnmanagedSecret")
         self.assertEqual(self.state.secrets["cert-manager-tls"]["data"]["tls.key"], "c2VjcmV0")
-        self.assertNotIn("PUT", [req[0] for req in self.state.requests])
+        self.assertNotIn("PATCH", [req[0] for req in self.state.requests])
         self.assertNotIn("POST", [req[0] for req in self.state.requests])
 
     def test_delete_requires_managed_label(self):

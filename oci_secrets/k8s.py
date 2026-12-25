@@ -67,7 +67,11 @@ class KubeClient:
         return ssl.create_default_context()
 
     def _request(
-        self, method: str, path: str, payload: Optional[Dict[str, Any]] = None
+        self,
+        method: str,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        content_type: str = "application/json",
     ) -> Tuple[int, Optional[Dict[str, Any]]]:
         body = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {
@@ -75,7 +79,7 @@ class KubeClient:
             "Accept": "application/json",
         }
         if body is not None:
-            headers["Content-Type"] = "application/json"
+            headers["Content-Type"] = content_type
         request = urllib.request.Request(
             self.api_url + path, data=body, method=method, headers=headers
         )
@@ -164,28 +168,24 @@ class KubeClient:
         merged_labels.update(labels)
         merged_annotations = dict(metadata.get("annotations") or {})
         merged_annotations.update(annotations)
-        merged_data = dict(existing.get("data") or {})
-        merged_data.update(
-            {key: base64.b64encode(value).decode("ascii") for key, value in data.items()}
-        )
+        # JSON merge patch leaves unmentioned keys (including other data keys) intact
+        # and needs only the "patch" RBAC verb, not "update".
         payload = {
-            "apiVersion": "v1",
-            "kind": "Secret",
             "metadata": {
-                "name": name,
-                "namespace": namespace,
-                "resourceVersion": metadata.get("resourceVersion"),
                 "labels": merged_labels,
                 "annotations": merged_annotations,
             },
-            "type": existing.get("type") or "Opaque",
-            "data": merged_data,
+            "data": {
+                key: base64.b64encode(value).decode("ascii") for key, value in data.items()
+            },
         }
         path = "/api/v1/namespaces/%s/secrets/%s" % (
             urllib.parse.quote(namespace, safe=""),
             urllib.parse.quote(name, safe=""),
         )
-        status, parsed = self._request("PUT", path, payload)
+        status, parsed = self._request(
+            "PATCH", path, payload, content_type="application/merge-patch+json"
+        )
         if status not in (200, 201):
             if status == 409:
                 raise KubeConflict("ResourceVersionConflict")

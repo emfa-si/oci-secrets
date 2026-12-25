@@ -247,11 +247,13 @@ class Mirror:
         self._stop.clear()
 
         def loop() -> None:
-            while not self._stop.wait(interval_seconds):
+            while True:
                 try:
                     self.reconcile_once()
                 except Exception as exc:  # noqa: BLE001 - keep the reconciler alive
                     log.warning("mirror reconcile failed %s", type(exc).__name__)
+                if self._stop.wait(interval_seconds):
+                    break
 
         self._thread = threading.Thread(target=loop, name="secrets-mirror", daemon=True)
         self._thread.start()
