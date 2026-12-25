@@ -35,6 +35,7 @@
 - [x] T020 Create `/workspace/proposals/2026-12-25-oci-secrets/` with `arch-k3s` patch (`apps/corp-oci-secrets/`, hostnames row, kustomization), proposal README, and the exact Dionis cloud task text.
 - [x] T021 Create the `emfa-si/tasks` issue assigned to Dionis for the PROD OCI IAM identity, two T1-P Secrets and arch-k3s patch.
 - [x] T022 Run `make test`, verify all green; record verification and what could not be verified locally in the task/PR.
+- [x] T023 Add the mTLS double control to the arch-k3s proposal: TLSOption `oci-secrets-mtls` with `RequireAndVerifyClientCert` and CA Secret `corp-oci-secrets-client-ca` (`ca.crt`), wired to the IngressRoute. The phone identity is reused; operator extracts only the public CA certificate from the mini `dionis-home`.
 
 ## Dependencies
 

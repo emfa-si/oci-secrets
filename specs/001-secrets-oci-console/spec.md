@@ -140,6 +140,7 @@ rate limit, and startup config validation; manifest review for the VPN-only rout
 - **FR-018**: All configuration MUST come from environment variables, documented in `.env.example`, with no secret values committed; `SECRET_NAME_PATTERN` (default `^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`) and `ALLOWED_SECRET_PREFIX` (default empty) are configurable.
 - **FR-019**: The repository MUST ship a test suite run by `make test`, a `make run` target, and a Dockerfile buildable for `linux/arm64`; CI MUST run the same `make test`.
 - **FR-020**: The deployment MUST be proposed for namespace `corp-oci-secrets` at `oci-secrets.private.emfa.si` with the `vpn-only` middleware, DNS-01 certificate, Pod Security restricted and a default-deny network policy; deployment requires the Dionis task for the PROD OCI identity and the two T1-P Secrets.
+- **FR-021**: The IngressRoute MUST also require a TLS client certificate verified against the existing Dionis Mobile CA (`TLSOption` with `RequireAndVerifyClientCert`, CA certificate in Secret `corp-oci-secrets-client-ca` under `ca.crt`), so the iPhone's existing `dionis-mobile-client-iphone` identity is accepted and a client without it fails the TLS handshake while the VPN restriction remains. The CA private key and the phone's client private key MUST NOT be copied into the cluster, Git or a transcript.
 
 ### Key Entities
 
@@ -156,12 +157,14 @@ rate limit, and startup config validation; manifest review for the VPN-only rout
 - **SC-004**: Unauthenticated GET/POST, bad CSRF and over-rate login are refused by automated tests.
 - **SC-005**: Mirror tests prove managed create/update, unmanaged refusal, and reconcile retry.
 - **SC-006**: Starting with the minimum environment fails before binding a port; starting with a complete test environment answers `/healthz` 200.
+- **SC-007**: Deployment verification shows a mesh request without a client certificate is refused at TLS and the same request with the registered phone identity succeeds; no CA or client private key is stored in the repository.
 
 ## Assumptions
 
 - OCI identity: the service uses an OCI IAM user API key stored in a T1-P Kubernetes Secret, mounted as a file; this requires the arch-k3s Constitution review trigger for row 13 and a founder/CTO decision recorded before deployment. The Dionis task carries the exact IAM objects and Secret shape.
 - PROD only: the deployment pins region `eu-frankfurt-1`, vault `pr-vau-dionis` and compartment `fra11-cmp-k3s`; the code itself has no environment switch.
 - Single owner account; no multi-user roles or audit database in v1. OCI Vault holds the values of record; Kubernetes Secrets are the cluster copy.
+- The client certificate is the existing `dionis-mobile-client-iphone` identity from `Dionis Mobile CA`, already installed on Javier's iPhone for the Dionis mobile gateway (`docker-dionis:docs/mobile-gateway.md`, CA SHA-256 `e427b8c4b6d45ec19ff38a27df80ea2f2f58fcb190a7d9580a985d7f248ff2de`). Reuse only needs the public CA certificate on the Traefik side; the client key stays on the phone.
 - The console is behind Traefik TLS; the app itself listens on plain HTTP inside the pod.
 - Existing `sync.py` host-Docker file fetch is superseded by the mirror; no live consumer exists for it (measured: no `oci-secrets`/`secrets-sync` reference in arch-k3s apps).
 

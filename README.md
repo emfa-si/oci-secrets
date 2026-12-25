@@ -101,13 +101,14 @@ Open `http://127.0.0.1:8080/` locally; in the cluster it is served at
 ## Deployment shape (proposed)
 
 - Namespace `corp-oci-secrets` (domain `corp`), Pod Security restricted, default-deny network policy with DNS, internet egress excluding private ranges (OCI API), API-server egress 443/6443, and ingress only from Traefik.
-- Name `oci-secrets.private.emfa.si` in `arch-k3s:docs/hostnames.md`, `IngressRoute` carrying the `vpn-only` middleware, `Certificate` issued by `letsencrypt-dns`.
+- Name `oci-secrets.private.emfa.si` in `arch-k3s:docs/hostnames.md`, `IngressRoute` carrying the `vpn-only` middleware and `TLSOption` `oci-secrets-mtls` (`RequireAndVerifyClientCert`), `Certificate` issued by `letsencrypt-dns`.
+- **Double control:** WireGuard (`vpn-only`) plus an mTLS client certificate verified against the existing Dionis Mobile CA. The CA certificate is public and lives in Secret `corp-oci-secrets-client-ca` (key `ca.crt`); the CA private key and the phone's `dionis-mobile-client-iphone` private key never enter the cluster or Git. The phone already holds that client identity for the Dionis mobile gateway.
 - Live T1-P Secrets, created by the operator, never committed:
   - `corp-oci-secrets-protected-auth`: `AUTH_PASSWORD_HASH`, `SESSION_SECRET`.
   - `corp-oci-secrets-protected-oci`: `OCI_TENANCY_OCID`, `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_VAULT_OCID`, `OCI_COMPARTMENT_OCID`, `OCI_KEY_OCID`, and `key.pem` mounted at `/run/oci/key.pem` (the API private key).
 - Mirror RBAC: `ServiceAccount/oci-secrets` needs `get/list/create/update/patch` on `secrets` in `corp-oci-secrets` only for the mirror namespace; broader targets require an explicit RoleBinding per namespace.
 
-The exact `arch-k3s` patch and the OCI IAM task are tracked in `emfa-si/tasks`.
+The exact `arch-k3s` patch (including `tlsoption.yaml`, the `vpn-only` middleware and the `oci-secrets.private.emfa.si` hostnames row) and the OCI IAM + CA Secret + T1-P Secrets task are tracked in `emfa-si/tasks`.
 
 ## What is verified and what is not
 
