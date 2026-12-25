@@ -1,0 +1,196 @@
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from oci_secrets.k8s import KubeClient, KubeConflict, KubeError
+
+
+class StubState:
+    def __init__(self):
+        self.secrets = {}
+        self.requests = []
+        self.fail_get = None
+
+
+def make_handler(state):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _auth(self):
+            return self.headers.get("Authorization") == "Bearer test-token"
+
+        def _send(self, status, body=None):
+            raw = json.dumps(body).encode() if body is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length else b"{}"
+            return json.loads(raw.decode())
+
+        def do_GET(self):
+            state.requests.append(("GET", self.path, dict(self.headers), None))
+            if not self._auth():
+                return self._send(401, {"reason": "Unauthorized"})
+            if state.fail_get:
+                return self._send(state.fail_get, {"reason": "Injected"})
+            parts = self.path.strip("/").split("/")
+            name = parts[-1]
+            item = state.secrets.get(name)
+            if item is None:
+                return self._send(404, {"reason": "NotFound"})
+            return self._send(200, item)
+
+        def do_POST(self):
+            body = self._read_json()
+            state.requests.append(("POST", self.path, dict(self.headers), body))
+            if not self._auth():
+                return self._send(401, {"reason": "Unauthorized"})
+            name = body["metadata"]["name"]
+            if name in state.secrets:
+                return self._send(409, {"reason": "AlreadyExists"})
+            body["metadata"]["resourceVersion"] = "1"
+            state.secrets[name] = body
+            return self._send(201, body)
+
+        def do_PUT(self):
+            body = self._read_json()
+            state.requests.append(("PUT", self.path, dict(self.headers), body))
+            if not self._auth():
+                return self._send(401, {"reason": "Unauthorized"})
+            name = body["metadata"]["name"]
+            existing = state.secrets.get(name)
+            if existing is None:
+                return self._send(404, {"reason": "NotFound"})
+            if body["metadata"].get("resourceVersion") != existing["metadata"]["resourceVersion"]:
+                return self._send(409, {"reason": "Conflict"})
+            body["metadata"]["resourceVersion"] = "2"
+            state.secrets[name] = body
+            return self._send(200, body)
+
+    return Handler
+
+
+class KubeClientTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.token = Path(self.tmp.name) / "token"
+        self.token.write_text("test-token")
+        self.state = StubState()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.state))
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.client = KubeClient(
+            api_url=self.url,
+            token_file=str(self.token),
+            ca_file="",
+            timeout_seconds=5,
+        )
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def test_create_new_secret_sends_b64_and_labels(self):
+        self.client.upsert_secret(
+            "corp-oci-secrets",
+            "pr-sec-a",
+            {"value": b"PEM\r\nbytes"},
+            {"emfa.si/managed-by": "oci-secrets", "emfa.si/tier": "t1p"},
+            {"emfa.si/vault-secret": "pr-sec-a", "emfa.si/rotated-at": "2026-12-25"},
+        )
+        self.assertIn("pr-sec-a", self.state.secrets)
+        stored = self.state.secrets["pr-sec-a"]
+        self.assertEqual(stored["data"]["value"], "UEVNDQpieXRlcw==")
+        self.assertEqual(stored["metadata"]["labels"]["emfa.si/managed-by"], "oci-secrets")
+        self.assertEqual(stored["metadata"]["labels"]["emfa.si/tier"], "t1p")
+        self.assertEqual(stored["metadata"]["annotations"]["emfa.si/rotated-at"], "2026-12-25")
+        self.assertEqual(self.state.requests[0][0], "GET")
+        self.assertEqual(self.state.requests[1][0], "POST")
+        self.assertEqual(self.state.requests[1][2]["Authorization"], "Bearer test-token")
+
+    def test_update_keeps_other_keys_and_labels(self):
+        self.state.secrets["pr-sec-a"] = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {
+                "name": "pr-sec-a",
+                "namespace": "corp-oci-secrets",
+                "resourceVersion": "1",
+                "labels": {"emfa.si/managed-by": "oci-secrets", "keep": "yes"},
+                "annotations": {"old": "kept"},
+            },
+            "type": "Opaque",
+            "data": {"other": "b2xk", "value": "b2xk"},
+        }
+        self.client.upsert_secret(
+            "corp-oci-secrets",
+            "pr-sec-a",
+            {"value": b"new"},
+            {"emfa.si/managed-by": "oci-secrets", "emfa.si/tier": "t1p"},
+            {"emfa.si/rotated-at": "2026-12-25"},
+        )
+        stored = self.state.secrets["pr-sec-a"]
+        self.assertEqual(stored["data"]["value"], "bmV3")
+        self.assertEqual(stored["data"]["other"], "b2xk")
+        self.assertEqual(stored["metadata"]["labels"]["keep"], "yes")
+        self.assertEqual(stored["metadata"]["labels"]["emfa.si/tier"], "t1p")
+        self.assertEqual(stored["metadata"]["annotations"]["old"], "kept")
+        self.assertEqual([req[0] for req in self.state.requests], ["GET", "GET", "PUT"])
+
+    def test_unmanaged_secret_is_never_overwritten(self):
+        self.state.secrets["cert-manager-tls"] = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {
+                "name": "cert-manager-tls",
+                "namespace": "corp-oci-secrets",
+                "resourceVersion": "1",
+                "labels": {"not-ours": "1"},
+            },
+            "type": "kubernetes.io/tls",
+            "data": {"tls.key": "c2VjcmV0"},
+        }
+        with self.assertRaises(KubeConflict) as ctx:
+            self.client.upsert_secret(
+                "corp-oci-secrets",
+                "cert-manager-tls",
+                {"value": b"replace"},
+                {"emfa.si/managed-by": "oci-secrets"},
+                {},
+            )
+        self.assertEqual(ctx.exception.code, "UnmanagedSecret")
+        self.assertEqual(self.state.secrets["cert-manager-tls"]["data"]["tls.key"], "c2VjcmV0")
+        self.assertNotIn("PUT", [req[0] for req in self.state.requests])
+        self.assertNotIn("POST", [req[0] for req in self.state.requests])
+
+    def test_http_error_maps_to_kube_error(self):
+        self.state.fail_get = 500
+        with self.assertRaises(KubeError) as ctx:
+            self.client.get_secret("corp-oci-secrets", "anything")
+        self.assertEqual(ctx.exception.status, 500)
+
+    def test_missing_token_refuses(self):
+        client = KubeClient(
+            api_url=self.url,
+            token_file=str(Path(self.tmp.name) / "missing"),
+            ca_file="",
+            timeout_seconds=5,
+        )
+        with self.assertRaises(KubeError) as ctx:
+            client.get_secret("ns", "name")
+        self.assertEqual(ctx.exception.code, "TokenUnavailable")
+
+
+if __name__ == "__main__":
+    unittest.main()

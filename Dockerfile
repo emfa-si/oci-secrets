@@ -1,12 +1,21 @@
-# secrets-sync: fetch named secrets from OCI Vault as files.
-# Runs with host networking (IMDS for instance principal); see Constitution 44.
+# oci-secrets: PROD OCI Vault write/read console and k3s secret mirror.
+# Runs behind Traefik TLS in namespace corp-oci-secrets; no host networking,
+# no instance principal, no writable filesystem.
 FROM python:3.12-slim
 
-RUN pip install --no-cache-dir --only-binary=:all: "oci==2.192.0" \
- && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin secretsync
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8080
 
-COPY sync.py /sync.py
-RUN chmod 0555 /sync.py
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt \
+ && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin ocisecrets
+
+COPY oci_secrets ./oci_secrets
+RUN chmod -R a-w /app
 
 USER 10001
-ENTRYPOINT ["python", "/sync.py"]
+EXPOSE 8080
+ENTRYPOINT ["python", "-m", "oci_secrets"]

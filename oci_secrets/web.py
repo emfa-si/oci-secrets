@@ -1,0 +1,647 @@
+"""Server-rendered console for OCI Vault, usable from a phone without JavaScript."""
+
+from __future__ import annotations
+
+import email
+import email.policy
+import html
+import logging
+import re
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Dict, List, Optional, Tuple
+
+from .auth import (
+    LoginLimiter,
+    check_csrf,
+    csrf_token,
+    new_session,
+    parse_session,
+    verify_password,
+)
+from .config import Config
+from .mirror import Mirror, MirrorStatus
+from .vault import SecretInfo, VersionInfo, VaultError
+
+log = logging.getLogger("oci_secrets.web")
+
+COOKIE_NAME = "oci_secrets_session"
+MAX_FORM_OVERHEAD = 65536
+SAFE_NEXT = "/"
+
+STYLE = """
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:1rem;background:#f6f7f9;color:#1a1a1a;line-height:1.4}
+main{max-width:42rem;margin:0 auto}
+h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:1.5rem}
+a{color:#0b57d0}
+.card{background:#fff;border:1px solid #d8dde3;border-radius:8px;padding:1rem;margin:1rem 0}
+label{display:block;font-weight:600;margin-top:.8rem}
+input,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:.6rem;margin-top:.25rem;border:1px solid #aab3bd;border-radius:6px}
+textarea{min-height:8rem}
+button{background:#0b57d0;color:#fff;border:0;margin-top:1rem;cursor:pointer}
+button.secondary{background:#5f6b7a}button.small{width:auto;padding:.3rem .6rem;margin:0}
+pre{white-space:pre-wrap;word-break:break-all;background:#eef1f5;padding:.7rem;border-radius:6px;max-height:60vh;overflow:auto}
+.msg{padding:.7rem;border-radius:6px;margin:.8rem 0}.ok{background:#e7f4ea;border:1px solid #9fd0aa}.warn{background:#fff4d6;border:1px solid #e0b84a}
+.err{background:#fde8e8;border:1px solid #e09a9a}.muted{color:#5f6b7a;font-size:.9rem}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:.4rem;border-bottom:1px solid #e1e5ea;vertical-align:top}
+form.inline{display:inline}
+"""
+
+
+@dataclass
+class Request:
+    method: str
+    path: str
+    query: Dict[str, List[str]] = field(default_factory=dict)
+    headers: Dict[str, str] = field(default_factory=dict)
+    body: bytes = b""
+    client_ip: str = "127.0.0.1"
+    now: float = field(default_factory=time.time)
+
+
+@dataclass
+class Response:
+    status: int
+    body: bytes = b""
+    headers: Dict[str, str] = field(default_factory=dict)
+
+
+def esc(value: object) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def html_response(body: str, status: int = 200, headers: Optional[Dict[str, str]] = None) -> Response:
+    merged = {"Content-Type": "text/html; charset=utf-8"}
+    if headers:
+        merged.update(headers)
+    return Response(status, body.encode("utf-8"), merged)
+
+
+def redirect(location: str, status: int = 303) -> Response:
+    return Response(status, b"", {"Location": location})
+
+
+def text_response(body: str, status: int = 200) -> Response:
+    return Response(status, body.encode("utf-8"), {"Content-Type": "text/plain; charset=utf-8"})
+
+
+def page(title: str, inner: str, *, csrf: str = "", user: str = "") -> str:
+    nav = ""
+    if user:
+        nav = (
+            f'<p class="muted">{esc(user)} · '
+            f'<form class="inline" method="post" action="/logout">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            f'<button class="small secondary" type="submit">Log out</button></form></p>'
+        )
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        f"<title>{esc(title)} — oci-secrets</title><style>{STYLE}</style></head>"
+        f"<body><main>{nav}<h1>{esc(title)}</h1>{inner}</main></body></html>"
+    )
+
+
+def parse_form(content_type: str, body: bytes) -> Tuple[Dict[str, str], Dict[str, Tuple[str, bytes]]]:
+    """Return `(fields, files)`. Raises ValueError on an unsupported or broken body."""
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if ctype == "application/x-www-form-urlencoded":
+        decoded = urllib.parse.parse_qs(
+            body.decode("utf-8", errors="replace"), keep_blank_values=True
+        )
+        return {key: values[-1] for key, values in decoded.items()}, {}
+    if ctype == "multipart/form-data":
+        header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+        try:
+            message = email.message_from_bytes(header + body, policy=email.policy.default)
+            if not message.is_multipart():
+                raise ValueError("not multipart")
+            fields: Dict[str, str] = {}
+            files: Dict[str, Tuple[str, bytes]] = {}
+            for part in message.iter_parts():
+                name = part.get_param("name", header="content-disposition")
+                if not name:
+                    continue
+                payload = part.get_payload(decode=True) or b""
+                filename = part.get_filename()
+                if filename is not None:
+                    files[name] = (filename, payload)
+                else:
+                    fields[name] = payload.decode("utf-8", errors="replace")
+            return fields, files
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("bad multipart body") from None
+    raise ValueError("unsupported content type")
+
+
+def cookie_value(headers: Dict[str, str], name: str) -> Optional[str]:
+    raw = headers.get("cookie", "")
+    for part in raw.split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key == name:
+            return value
+    return None
+
+
+def parse_multipart_for_tests(fields: Dict[str, str], files: Dict[str, Tuple[str, bytes]], boundary: str = "X") -> Tuple[str, bytes]:
+    chunks: List[bytes] = []
+    for key, value in fields.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode()
+        )
+    for key, (filename, content) in files.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n".encode()
+            + content
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+class App:
+    def __init__(
+        self,
+        config: Config,
+        vault,
+        mirror: Mirror,
+        *,
+        clock=time.time,
+    ) -> None:
+        self.config = config
+        self.vault = vault
+        self.mirror = mirror
+        self.clock = clock
+        self.limiter = LoginLimiter(config.login_max_failures, config.login_window_seconds)
+
+    # ---------- helpers ----------
+
+    def _session(self, req: Request) -> Optional[Tuple[int, str]]:
+        token = cookie_value(req.headers, COOKIE_NAME)
+        if not token:
+            return None
+        return parse_session(self.config.session_secret, token, req.now)
+
+    def _session_cookie(self, token: str, max_age: int) -> str:
+        cookie = (
+            f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        )
+        if self.config.cookie_secure:
+            cookie += "; Secure"
+        return cookie
+
+    def _clear_cookie(self) -> str:
+        cookie = f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        if self.config.cookie_secure:
+            cookie += "; Secure"
+        return cookie
+
+    def _query_one(self, req: Request, key: str, default: str = "") -> str:
+        values = req.query.get(key)
+        return values[-1] if values else default
+
+    def _error(self, status: int, title: str, message: str, *, csrf: Optional[str] = None) -> Response:
+        authenticated = csrf is not None
+        inner = f'<div class="card err">{esc(message)}</div>'
+        if authenticated:
+            inner += '<p><a href="/">Back to secrets</a></p>'
+        else:
+            inner += '<p><a href="/login">Log in</a></p>'
+        rendered = page(
+            title,
+            inner,
+            csrf=csrf or "",
+            user=self.config.auth_user if authenticated else "",
+        )
+        return html_response(rendered, status)
+
+    def _vault_failure(self, exc: VaultError, csrf: Optional[str] = None) -> Response:
+        if exc.status == 404:
+            return self._error(404, "Not found", "The secret was not found in the vault.", csrf=csrf)
+        if exc.status == 409:
+            return self._error(409, "Conflict", "The vault refused the change: a conflict exists.", csrf=csrf)
+        if exc.status == 400:
+            return self._error(400, "Rejected", "The vault rejected the request.", csrf=csrf)
+        if exc.status in (401, 403):
+            return self._error(502, "Vault refused", "The vault refused the service's identity.", csrf=csrf)
+        return self._error(502, "Vault error", "The vault request failed.", csrf=csrf)
+
+    def _value_from_form(
+        self,
+        fields: Dict[str, str],
+        files: Dict[str, Tuple[str, bytes]],
+        csrf: Optional[str] = None,
+    ) -> Tuple[Optional[bytes], Optional[Response]]:
+        upload = files.get("file")
+        has_file = upload is not None and bool(upload[0])
+        text_value = fields.get("value", "")
+        if has_file and text_value != "":
+            return None, self._error(400, "Invalid input", "Send text or a file, not both.", csrf=csrf)
+        if has_file:
+            data = upload[1]
+            if not data:
+                return None, self._error(400, "Invalid input", "The uploaded file is empty.", csrf=csrf)
+        else:
+            if text_value == "":
+                return None, self._error(400, "Invalid input", "A text value or a file is required.", csrf=csrf)
+            data = text_value.encode("utf-8")
+        if len(data) > self.config.max_upload_bytes:
+            return None, self._error(413, "Too large", "The value exceeds the configured limit.", csrf=csrf)
+        return data, None
+
+    def _known_notice(self, req: Request) -> Optional[str]:
+        notice = self._query_one(req, "notice")
+        if notice == "created":
+            return "Secret created in the vault."
+        if notice == "version":
+            number = self._query_one(req, "n")
+            if re.fullmatch(r"\d{1,6}", number):
+                return f"New version {number} saved in the vault."
+            return "New version saved in the vault."
+        return None
+
+    def _mirror_warning(self, secret_name: str) -> Optional[str]:
+        statuses = self.mirror.status_for(secret_name)
+        bad = [item for item in statuses if item.state != "ok"]
+        if not bad:
+            return None
+        summary = "; ".join(
+            f"{item.target}: {item.state} ({item.detail})" for item in bad
+        )
+        return (
+            "Saved in the vault, but the k3s mirror reported a warning: " + summary
+        )
+
+    # ---------- pages ----------
+
+    def _login_page(self, message: str = "", status: int = 200) -> Response:
+        inner = ""
+        if message:
+            inner += f'<div class="card err">{esc(message)}</div>'
+        inner += (
+            '<div class="card"><form method="post" action="/login">'
+            f'<label>User<input name="username" value="{esc(self.config.auth_user)}" readonly></label>'
+            '<label>Password<input type="password" name="password" autocomplete="current-password" autofocus></label>'
+            '<button type="submit">Log in</button></form></div>'
+            '<p class="muted">VPN-only console for the PROD OCI Vault.</p>'
+        )
+        return html_response(page("Log in", inner), status)
+
+    def _list_page(self, req: Request, csrf: str) -> Response:
+        try:
+            secrets = self.vault.list_secrets()
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        notice = self._known_notice(req)
+        inner = ""
+        if notice:
+            inner += f'<div class="msg ok">{esc(notice)}</div>'
+        rows = []
+        for item in secrets:
+            quoted = urllib.parse.quote(item.name, safe="")
+            version = "" if item.current_version_number is None else str(item.current_version_number)
+            rows.append(
+                f'<tr><td><a href="/secrets/{quoted}">{esc(item.name)}</a><br>'
+                f'<span class="muted">{esc(item.description)}</span></td>'
+                f'<td>{esc(item.lifecycle_state)}</td><td>{esc(version)}</td></tr>'
+            )
+        if rows:
+            inner += (
+                '<div class="card"><table><thead><tr><th>Secret</th><th>State</th><th>Version</th>'
+                "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+            )
+        else:
+            inner += '<div class="card">No active secrets in this vault.</div>'
+        inner += (
+            '<h2>New secret</h2><div class="card"><form method="post" action="/secrets" '
+            'enctype="multipart/form-data">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            '<label>Name<input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,199}" '
+            'autocapitalize="off" autocorrect="off"></label>'
+            '<label>Description (optional)<input name="description" maxlength="400"></label>'
+            '<label>Value (paste text)<textarea name="value" spellcheck="false" autocapitalize="off"></textarea></label>'
+            '<label>or upload a file<input type="file" name="file"></label>'
+            '<button type="submit">Create secret</button></form></div>'
+        )
+        return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=self.config.auth_user))
+
+    def _detail_page(self, req: Request, name: str, csrf: str) -> Response:
+        try:
+            info = self.vault.get_secret(name)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        if info is None:
+            return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf)
+        try:
+            versions = self.vault.list_versions(info.id)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        notice = self._known_notice(req)
+        inner = ""
+        if notice:
+            inner += f'<div class="msg ok">{esc(notice)}</div>'
+        warning = self._mirror_warning(name)
+        if warning:
+            inner += f'<div class="msg warn">{esc(warning)}</div>'
+        quoted = urllib.parse.quote(name, safe="")
+        inner += (
+            f'<p><a href="/">← All secrets</a></p><div class="card">'
+            f'<p><strong>{esc(info.name)}</strong></p>'
+            f'<p>{esc(info.description)}</p>'
+            f'<p class="muted">State {esc(info.lifecycle_state)} · current version '
+            f'{esc(info.current_version_number)}</p>'
+            f'<p><a href="/secrets/{quoted}/value">Reveal latest</a> · '
+            f'<a href="/secrets/{quoted}/value?download=1">Download latest</a></p></div>'
+        )
+        rows = []
+        for version in versions:
+            stages = ", ".join(version.stages)
+            rows.append(
+                f"<tr><td>{esc(version.version_number)}</td><td>{esc(stages)}</td>"
+                f"<td>{esc(version.time_created)}</td>"
+                f'<td><a href="/secrets/{quoted}/value?version={esc(version.version_number)}">Reveal</a> · '
+                f'<a href="/secrets/{quoted}/value?version={esc(version.version_number)}&amp;download=1">Download</a></td></tr>'
+            )
+        if rows:
+            inner += (
+                '<h2>Versions</h2><div class="card"><table><thead><tr>'
+                "<th>Version</th><th>Stages</th><th>Created</th><th></th></tr></thead><tbody>"
+                + "".join(rows) + "</tbody></table></div>"
+            )
+        inner += (
+            '<h2>Add a new version</h2><div class="card"><form method="post" '
+            f'action="/secrets/{quoted}/versions" enctype="multipart/form-data">'
+            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+            '<label>Value (paste text)<textarea name="value" spellcheck="false" autocapitalize="off"></textarea></label>'
+            '<label>or upload a file<input type="file" name="file"></label>'
+            '<button type="submit">Save new version</button></form></div>'
+        )
+        statuses = self.mirror.status_for(name)
+        if statuses:
+            inner += '<h2>k3s mirror</h2><div class="card">'
+            for status in statuses:
+                css = "ok" if status.state == "ok" else "warn"
+                inner += (
+                    f'<p class="msg {css}">{esc(status.target)} — {esc(status.state)} '
+                    f'({esc(status.detail)}) at {esc(status.at)}</p>'
+                )
+            inner += "</div>"
+        return html_response(page(info.name, inner, csrf=csrf, user=self.config.auth_user))
+
+    def _value_page(self, req: Request, name: str, csrf: str) -> Response:
+        try:
+            info = self.vault.get_secret(name)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        if info is None:
+            return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf)
+        version_raw = self._query_one(req, "version")
+        version: Optional[int] = None
+        if version_raw:
+            if not re.fullmatch(r"\d{1,9}", version_raw):
+                return self._error(400, "Invalid input", "Version must be a number.", csrf=csrf)
+            version = int(version_raw)
+        try:
+            data, number = self.vault.get_value(info.id, version)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        quoted = urllib.parse.quote(name, safe="")
+        if self._query_one(req, "download") in ("1", "true", "yes"):
+            filename = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "secret"
+            return Response(
+                200,
+                data,
+                {
+                    "Content-Type": "application/octet-stream",
+                    "Content-Disposition": f'attachment; filename="{filename}"',
+                },
+            )
+        try:
+            text = data.decode("utf-8")
+            shown = f"<pre>{esc(text)}</pre>"
+        except UnicodeDecodeError:
+            shown = f'<p class="muted">Binary content, {len(data)} bytes. Use download.</p>'
+        inner = (
+            f'<p><a href="/secrets/{quoted}">← {esc(name)}</a></p>'
+            f'<div class="card"><p class="muted">Version {esc(number)} · {len(data)} bytes</p>'
+            f"{shown}"
+            f'<p><a href="/secrets/{quoted}/value?download=1">Download latest</a></p></div>'
+        )
+        return html_response(page(f"{name} — value", inner, csrf=csrf, user=self.config.auth_user))
+
+    # ---------- mutations ----------
+
+    def _safe_sync(self, name: str) -> None:
+        try:
+            self.mirror.sync_secret(name)
+        except Exception as exc:  # noqa: BLE001 - vault write already succeeded
+            log.warning("mirror sync %s failed %s", name, type(exc).__name__)
+
+    def _create(self, req: Request, fields: Dict[str, str], files, csrf: str) -> Response:
+        name = fields.get("name", "").strip()
+        if not self.config.name_allowed(name):
+            return self._error(400, "Invalid input", "That secret name is not allowed.", csrf=csrf)
+        description = fields.get("description", "").strip()
+        if len(description) > 400:
+            return self._error(400, "Invalid input", "The description is too long.", csrf=csrf)
+        data, failure = self._value_from_form(fields, files, csrf)
+        if failure:
+            return failure
+        assert data is not None
+        try:
+            existing = self.vault.get_secret(name)
+            if existing is not None:
+                return self._error(
+                    409, "Already exists", "A secret with that name already exists; add a version instead.", csrf=csrf
+                )
+            self.vault.create_secret(name, description, data)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        self._safe_sync(name)
+        quoted = urllib.parse.quote(name, safe="")
+        return redirect(f"/secrets/{quoted}?notice=created")
+
+    def _add_version(self, req: Request, name: str, fields: Dict[str, str], files, csrf: str) -> Response:
+        if not self.config.name_allowed(name):
+            return self._error(400, "Invalid input", "That secret name is not allowed.", csrf=csrf)
+        data, failure = self._value_from_form(fields, files, csrf)
+        if failure:
+            return failure
+        assert data is not None
+        try:
+            info = self.vault.get_secret(name)
+            if info is None:
+                return self._error(404, "Not found", "That secret is not in this vault.", csrf=csrf)
+            number = self.vault.add_version(info.id, data)
+        except VaultError as exc:
+            return self._vault_failure(exc, csrf)
+        self._safe_sync(name)
+        quoted = urllib.parse.quote(name, safe="")
+        suffix = f"&n={number}" if number else ""
+        return redirect(f"/secrets/{quoted}?notice=version{suffix}")
+
+    # ---------- routing ----------
+
+    def handle(self, req: Request) -> Response:
+        try:
+            response = self._dispatch(req)
+        except Exception as exc:  # noqa: BLE001 - never leak a traceback or value
+            log.error("unhandled %s on %s %s", type(exc).__name__, req.method, req.path)
+            response = self._error(500, "Error", "Internal error.")
+        response.headers = dict(response.headers)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("Content-Length", str(len(response.body)))
+        return response
+
+    def _dispatch(self, req: Request) -> Response:
+        session = self._session(req)
+        initial_csrf = (
+            csrf_token(self.config.session_secret, session[1]) if session is not None else None
+        )
+        if len(req.body) > self.config.max_upload_bytes + MAX_FORM_OVERHEAD:
+            return self._error(413, "Too large", "The request is too large.", csrf=initial_csrf)
+
+        if req.path == "/healthz":
+            if req.method != "GET":
+                return text_response("method not allowed\n", 405)
+            return text_response("ok\n")
+
+        if req.path == "/login":
+            if req.method == "GET":
+                if session is not None:
+                    return redirect("/")
+                return self._login_page()
+            if req.method == "POST":
+                return self._login(req)
+            return text_response("method not allowed\n", 405)
+
+        if session is None:
+            if req.method == "GET":
+                return redirect("/login")
+            return text_response("authentication required\n", 401)
+        _, nonce = session
+        csrf = initial_csrf or ""
+
+        if req.method == "POST":
+            try:
+                fields, files = parse_form(req.headers.get("content-type", ""), req.body)
+            except ValueError:
+                return self._error(400, "Invalid input", "The form could not be read.", csrf=csrf)
+            if not check_csrf(self.config.session_secret, nonce, fields.get("csrf", "")):
+                return self._error(403, "Forbidden", "The form token is missing or invalid.", csrf=csrf)
+        else:
+            fields, files = {}, {}
+
+        path = req.path.rstrip("/") or "/"
+        if path == "/" and req.method == "GET":
+            return self._list_page(req, csrf)
+        if path == "/logout" and req.method == "POST":
+            response = redirect("/login")
+            response.headers["Set-Cookie"] = self._clear_cookie()
+            return response
+        parts = [urllib.parse.unquote(part) for part in path.strip("/").split("/") if part]
+        if len(parts) >= 2 and parts[0] == "secrets":
+            name = parts[1]
+            if not self.config.name_allowed(name):
+                return self._error(400, "Invalid input", "That secret name is not allowed.", csrf=csrf)
+            if len(parts) == 2 and req.method == "GET":
+                return self._detail_page(req, name, csrf)
+            if len(parts) == 3 and parts[2] == "versions" and req.method == "POST":
+                return self._add_version(req, name, fields, files, csrf)
+            if len(parts) == 3 and parts[2] == "value" and req.method == "GET":
+                return self._value_page(req, name, csrf)
+        if path == "/secrets" and req.method == "POST":
+            return self._create(req, fields, files, csrf)
+        return self._error(404, "Not found", "No such page.", csrf=csrf)
+
+    def _login(self, req: Request) -> Response:
+        try:
+            fields, _ = parse_form(req.headers.get("content-type", ""), req.body)
+        except ValueError:
+            return self._error(400, "Invalid input", "The form could not be read.")
+        if not self.limiter.allowed(req.client_ip, req.now):
+            return html_response(page("Log in", '<div class="card err">Too many attempts. Try again later.</div>'), 429)
+        username = fields.get("username", "").strip()
+        password = fields.get("password", "")
+        if username == self.config.auth_user and verify_password(password, self.config.auth_password_hash):
+            self.limiter.reset(req.client_ip)
+            token, _ = new_session(self.config.session_secret, self.config.session_ttl_seconds, req.now)
+            response = redirect("/")
+            response.headers["Set-Cookie"] = self._session_cookie(
+                token, self.config.session_ttl_seconds
+            )
+            return response
+        self.limiter.record_failure(req.client_ip, req.now)
+        return self._login_page("Incorrect username or password.", 401)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "oci-secrets"
+    sys_version = ""
+
+    def _handle(self) -> None:
+        app: App = getattr(self.server, "app")
+        parsed = urllib.parse.urlsplit(self.path)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        headers = {key.lower(): value for key, value in self.headers.items()}
+        length_raw = headers.get("content-length", "0")
+        try:
+            length = int(length_raw)
+        except ValueError:
+            length = -1
+        if length < 0 or length > app.config.max_upload_bytes + MAX_FORM_OVERHEAD:
+            self.send_response(413)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        body = self.rfile.read(length) if length > 0 else b""
+        request = Request(
+            method=self.command,
+            path=parsed.path or "/",
+            query=query,
+            headers=headers,
+            body=body,
+            client_ip=self.client_address[0],
+            now=time.time(),
+        )
+        response = app.handle(request)
+        self.send_response(response.status)
+        for key, value in response.headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD" and response.body:
+            self.wfile.write(response.body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._handle()
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._handle()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._handle()
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        log.info("%s %s", self.client_address[0], fmt % args)
+
+
+def make_server(host: str, port: int, app: App) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    server.app = app  # type: ignore[attr-defined]
+    return server
