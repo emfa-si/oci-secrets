@@ -166,21 +166,18 @@ class WebTests(unittest.TestCase):
     def test_unauthenticated_requests_are_refused(self):
         response = self.get("/")
         self.assertEqual(response.status, 303)
-        self.assertEqual(response.headers["Location"], "/login")
+        self.assertEqual(response.headers["Location"], "/auth/login")
         response = self.post("/secrets", None, "", fields={"name": "pr-sec-x", "value": "v"})
         self.assertEqual(response.status, 401)
         self.assertEqual(self.vault.items, {})
         response = self.get("/secrets/pr-sec-x")
         self.assertEqual(response.status, 303)
+        self.assertEqual(response.headers["Location"], "/auth/login")
 
-    def test_login_page_has_no_password_form_and_starts_oidc(self):
+    def test_login_redirects_to_default_oracle_sso_and_starts_oidc(self):
         page = self.get("/login")
-        self.assertEqual(page.status, 200)
-        self.assertIn(b"viewport", page.body)
-        self.assertIn(b"Sign in with Oracle", page.body)
-        self.assertIn(b"/auth/login", page.body)
-        self.assertNotIn(b'type="password"', page.body)
-        self.assertNotIn(b'name="password"', page.body)
+        self.assertEqual(page.status, 303)
+        self.assertEqual(page.headers["Location"], "/auth/login")
         state, oauth_token, query = self.start_login()
         parsed_state = parse_oauth_state(
             self.config.session_secret, oauth_token, now=1_000_000.0
@@ -476,7 +473,7 @@ class WebTests(unittest.TestCase):
         token, csrf = self.login()
         response = self.post("/logout", token, csrf, fields={})
         self.assertEqual(response.status, 303)
-        self.assertEqual(response.headers["Location"], "/login")
+        self.assertEqual(response.headers["Location"], "/auth/login")
         self.assertIn("Max-Age=0", response.headers["Set-Cookie"])
 
     def test_http_server_smoke(self):
@@ -498,7 +495,7 @@ class WebTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 opener.open(base + "/", timeout=5)
             self.assertEqual(ctx.exception.code, 303)
-            self.assertEqual(ctx.exception.headers["Location"], "/login")
+            self.assertEqual(ctx.exception.headers["Location"], "/auth/login")
             with self.assertLogs("oci_secrets.web", level="INFO") as captured:
                 with self.assertRaises(urllib.error.HTTPError) as callback_ctx:
                     opener.open(base + "/auth/callback?code=TOPSECRET-CODE&state=x", timeout=5)

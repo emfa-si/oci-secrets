@@ -30,7 +30,7 @@ Any agent whose GitHub App installation holds write permission commits and merge
 ## What it does
 
 - `GET /healthz` — unauthenticated 200 `ok` for probes.
-- `GET /login` — page with **Sign in with Oracle**; `GET /auth/login` redirects to the Oracle Identity Provider (authorization code + PKCE, signed state/nonce cookie); `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists.
+- `GET /login` and unauthenticated pages redirect straight to the Oracle Identity Domain default SSO page via `GET /auth/login` (authorization code + PKCE, signed state/nonce cookie); there is no custom login form. `GET /auth/callback` exchanges the code, verifies the ID token signature/issuer/audience/nonce against the provider JWKS, checks the identity allowlist (`OIDC_ALLOWED_USERS`) and sets a signed `HttpOnly` session cookie. No local password, user database or password hash exists. Oracle keeps its own SSO session, so an active sign-in returns without re-entering credentials.
 - `GET /` — list the configured vault's active secrets and a create form; values never appear in the list.
 - `POST /secrets` — create a secret from pasted text or one uploaded file (for example a GitHub App `.pem`).
 - `GET /secrets/<name>` — metadata, version list, mirror status, add-version form.

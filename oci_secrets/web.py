@@ -308,17 +308,6 @@ class App:
 
     # ---------- pages ----------
 
-    def _login_page(self, message: str = "", status: int = 200) -> Response:
-        inner = ""
-        if message:
-            inner += f'<div class="card err">{esc(message)}</div>'
-        inner += (
-            '<div class="card"><p>Sign in with your Oracle identity.</p>'
-            '<p><a href="/auth/login"><button type="button">Sign in with Oracle</button></a></p></div>'
-            '<p class="muted">VPN and client certificate required · no password is stored by this application.</p>'
-        )
-        return html_response(page("Sign in", inner), status)
-
     def _list_page(self, req: Request, csrf: str, identity: str) -> Response:
         try:
             secrets = self.vault.list_secrets()
@@ -550,7 +539,7 @@ class App:
                 return text_response("method not allowed\n", 405)
             if session is not None:
                 return redirect("/")
-            return self._login_page()
+            return redirect("/auth/login")
 
         if req.path == "/auth/login":
             if req.method != "GET":
@@ -566,7 +555,7 @@ class App:
 
         if session is None:
             if req.method == "GET":
-                return redirect("/login")
+                return redirect("/auth/login")
             return text_response("authentication required\n", 401)
         nonce = session.nonce
         identity = session.identity
@@ -586,7 +575,7 @@ class App:
         if path == "/" and req.method == "GET":
             return self._list_page(req, csrf, identity)
         if path == "/logout" and req.method == "POST":
-            response = redirect("/login")
+            response = redirect("/auth/login")
             response.headers["Set-Cookie"] = self._clear_cookie()
             return response
         parts = [urllib.parse.unquote(part) for part in path.strip("/").split("/") if part]
