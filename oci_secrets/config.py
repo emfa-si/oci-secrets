@@ -15,7 +15,6 @@ from typing import Dict, List, Mapping, Optional
 DEFAULT_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$"
 DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
 SECRET_KEY = re.compile(r"^[A-Za-z0-9._-]+$")
-SCRYPT_HASH = re.compile(r"^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9_=-]+)\$([A-Za-z0-9_=-]+)$")
 
 
 class ConfigError(Exception):
@@ -33,18 +32,27 @@ class SyncTarget:
 
 @dataclass(frozen=True)
 class Config:
-    auth_user: str
-    auth_password_hash: str
     session_secret: str
     session_ttl_seconds: int
     cookie_secure: bool
-    login_max_failures: int
-    login_window_seconds: int
     bind_address: str
     port: int
     max_upload_bytes: int
     secret_name_pattern: str
     allowed_secret_prefix: str
+
+    oidc_issuer: str
+    oidc_client_id: str
+    oidc_redirect_uri: str
+    oidc_allowed_users: List[str]
+    oidc_client_secret: Optional[str]
+    oidc_scopes: str
+    oidc_authorization_url: Optional[str]
+    oidc_token_url: Optional[str]
+    oidc_jwks_url: Optional[str]
+    oidc_discovery_url: Optional[str]
+    oidc_token_auth_method: str
+    oidc_algorithms: str
 
     oci_region: str
     oci_tenancy_ocid: str
@@ -159,12 +167,21 @@ def parse_targets(raw: str) -> List[SyncTarget]:
 def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     env = os.environ if env is None else env
 
-    auth_password_hash = _required(env, "AUTH_PASSWORD_HASH")
-    if not SCRYPT_HASH.match(auth_password_hash):
-        raise ConfigError("AUTH_PASSWORD_HASH is not a valid scrypt hash")
     session_secret = _required(env, "SESSION_SECRET")
     if len(session_secret) < 32:
         raise ConfigError("SESSION_SECRET must be at least 32 characters")
+
+    oidc_allowed_raw = _required(env, "OIDC_ALLOWED_USERS")
+    oidc_allowed_users = [item.strip() for item in oidc_allowed_raw.split(",") if item.strip()]
+    if not oidc_allowed_users:
+        raise ConfigError("OIDC_ALLOWED_USERS must list at least one Oracle user")
+    oidc_token_auth_method = env.get("OIDC_TOKEN_AUTH_METHOD", "auto").strip().lower() or "auto"
+    if oidc_token_auth_method not in ("auto", "basic", "post", "none"):
+        raise ConfigError("OIDC_TOKEN_AUTH_METHOD must be auto, basic, post or none")
+    oidc_algorithms = env.get("OIDC_ALGORITHMS", "RS256").strip() or "RS256"
+    for algorithm in (item.strip() for item in oidc_algorithms.split(",")):
+        if algorithm not in ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512"):
+            raise ConfigError("OIDC_ALGORITHMS lists an unsupported signing algorithm")
 
     pattern = env.get("SECRET_NAME_PATTERN", DEFAULT_NAME_PATTERN).strip() or DEFAULT_NAME_PATTERN
     try:
@@ -190,18 +207,26 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         api_url = f"https://{host}:{port}" if host and port else "https://kubernetes.default.svc"
 
     return Config(
-        auth_user=env.get("AUTH_USER", "javier").strip() or "javier",
-        auth_password_hash=auth_password_hash,
         session_secret=session_secret,
         session_ttl_seconds=_positive_int(env, "SESSION_TTL_SECONDS", 43200, minimum=60),
         cookie_secure=_bool(env, "COOKIE_SECURE", True),
-        login_max_failures=_positive_int(env, "LOGIN_MAX_FAILURES", 10, minimum=1),
-        login_window_seconds=_positive_int(env, "LOGIN_WINDOW_SECONDS", 300, minimum=1),
         bind_address=env.get("BIND_ADDRESS", "0.0.0.0").strip() or "0.0.0.0",
         port=_positive_int(env, "PORT", 8080, minimum=1),
         max_upload_bytes=_positive_int(env, "MAX_UPLOAD_BYTES", 1048576, minimum=1),
         secret_name_pattern=pattern,
         allowed_secret_prefix=env.get("ALLOWED_SECRET_PREFIX", "").strip(),
+        oidc_issuer=_required(env, "OIDC_ISSUER"),
+        oidc_client_id=_required(env, "OIDC_CLIENT_ID"),
+        oidc_redirect_uri=_required(env, "OIDC_REDIRECT_URI"),
+        oidc_allowed_users=oidc_allowed_users,
+        oidc_client_secret=env.get("OIDC_CLIENT_SECRET", "").strip() or None,
+        oidc_scopes=env.get("OIDC_SCOPES", "openid profile email").strip() or "openid profile email",
+        oidc_authorization_url=env.get("OIDC_AUTHORIZATION_URL", "").strip() or None,
+        oidc_token_url=env.get("OIDC_TOKEN_URL", "").strip() or None,
+        oidc_jwks_url=env.get("OIDC_JWKS_URL", "").strip() or None,
+        oidc_discovery_url=env.get("OIDC_DISCOVERY_URL", "").strip() or None,
+        oidc_token_auth_method=oidc_token_auth_method,
+        oidc_algorithms=oidc_algorithms,
         oci_region=env.get("OCI_REGION", "eu-frankfurt-1").strip() or "eu-frankfurt-1",
         oci_tenancy_ocid=_required(env, "OCI_TENANCY_OCID"),
         oci_user_ocid=_required(env, "OCI_USER_OCID"),

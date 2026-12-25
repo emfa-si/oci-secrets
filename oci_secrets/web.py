@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import email
 import email.policy
+import hmac
 import html
 import logging
 import re
@@ -15,20 +16,24 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional, Tuple
 
 from .auth import (
-    LoginLimiter,
+    Session,
     check_csrf,
     csrf_token,
+    new_oauth_state,
     new_session,
+    parse_oauth_state,
     parse_session,
-    verify_password,
+    pkce_challenge,
 )
 from .config import Config
 from .mirror import Mirror, MirrorStatus
+from .oidc import OidcClient, OidcError, OidcIdentityNotAllowed, identity_from_claims
 from .vault import SecretInfo, VersionInfo, VaultError
 
 log = logging.getLogger("oci_secrets.web")
 
 COOKIE_NAME = "oci_secrets_session"
+OAUTH_COOKIE_NAME = "oci_secrets_oauth"
 MAX_FORM_OVERHEAD = 65536
 SAFE_NEXT = "/"
 
@@ -88,11 +93,11 @@ def text_response(body: str, status: int = 200) -> Response:
     return Response(status, body.encode("utf-8"), {"Content-Type": "text/plain; charset=utf-8"})
 
 
-def page(title: str, inner: str, *, csrf: str = "", user: str = "") -> str:
+def page(title: str, inner: str, *, csrf: str = "", user: str = "Signed in") -> str:
     nav = ""
-    if user:
+    if csrf:
         nav = (
-            f'<p class="muted">{esc(user)} · '
+            f'<p class="muted">{esc(user or "Signed in")} · '
             f'<form class="inline" method="post" action="/logout">'
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             f'<button class="small secondary" type="submit">Log out</button></form></p>'
@@ -172,17 +177,18 @@ class App:
         vault,
         mirror: Mirror,
         *,
+        oidc=None,
         clock=time.time,
     ) -> None:
         self.config = config
         self.vault = vault
         self.mirror = mirror
         self.clock = clock
-        self.limiter = LoginLimiter(config.login_max_failures, config.login_window_seconds)
+        self.oidc = oidc if oidc is not None else OidcClient.from_config(config)
 
     # ---------- helpers ----------
 
-    def _session(self, req: Request) -> Optional[Tuple[int, str]]:
+    def _session(self, req: Request) -> Optional[Session]:
         token = cookie_value(req.headers, COOKIE_NAME)
         if not token:
             return None
@@ -202,22 +208,44 @@ class App:
             cookie += "; Secure"
         return cookie
 
+    def _oauth_cookie(self, token: str, max_age: int) -> str:
+        cookie = (
+            f"{OAUTH_COOKIE_NAME}={token}; Path=/auth; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        )
+        if self.config.cookie_secure:
+            cookie += "; Secure"
+        return cookie
+
+    def _clear_oauth_cookie(self) -> str:
+        cookie = f"{OAUTH_COOKIE_NAME}=; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=0"
+        if self.config.cookie_secure:
+            cookie += "; Secure"
+        return cookie
+
     def _query_one(self, req: Request, key: str, default: str = "") -> str:
         values = req.query.get(key)
         return values[-1] if values else default
 
-    def _error(self, status: int, title: str, message: str, *, csrf: Optional[str] = None) -> Response:
+    def _error(
+        self,
+        status: int,
+        title: str,
+        message: str,
+        *,
+        csrf: Optional[str] = None,
+        identity: str = "",
+    ) -> Response:
         authenticated = csrf is not None
         inner = f'<div class="card err">{esc(message)}</div>'
         if authenticated:
             inner += '<p><a href="/">Back to secrets</a></p>'
         else:
-            inner += '<p><a href="/login">Log in</a></p>'
+            inner += '<p><a href="/login">Sign in</a></p>'
         rendered = page(
             title,
             inner,
             csrf=csrf or "",
-            user=self.config.auth_user if authenticated else "",
+            user=identity or "Signed in",
         )
         return html_response(rendered, status)
 
@@ -285,15 +313,13 @@ class App:
         if message:
             inner += f'<div class="card err">{esc(message)}</div>'
         inner += (
-            '<div class="card"><form method="post" action="/login">'
-            f'<label>User<input name="username" value="{esc(self.config.auth_user)}" readonly></label>'
-            '<label>Password<input type="password" name="password" autocomplete="current-password" autofocus></label>'
-            '<button type="submit">Log in</button></form></div>'
-            '<p class="muted">VPN-only console for the PROD OCI Vault.</p>'
+            '<div class="card"><p>Sign in with your Oracle identity.</p>'
+            '<p><a href="/auth/login"><button type="button">Sign in with Oracle</button></a></p></div>'
+            '<p class="muted">VPN and client certificate required · no password is stored by this application.</p>'
         )
-        return html_response(page("Log in", inner), status)
+        return html_response(page("Sign in", inner), status)
 
-    def _list_page(self, req: Request, csrf: str) -> Response:
+    def _list_page(self, req: Request, csrf: str, identity: str) -> Response:
         try:
             secrets = self.vault.list_secrets()
         except VaultError as exc:
@@ -329,9 +355,9 @@ class App:
             '<label>or upload a file<input type="file" name="file"></label>'
             '<button type="submit">Create secret</button></form></div>'
         )
-        return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=self.config.auth_user))
+        return html_response(page("OCI Vault — PROD", inner, csrf=csrf, user=identity))
 
-    def _detail_page(self, req: Request, name: str, csrf: str) -> Response:
+    def _detail_page(self, req: Request, name: str, csrf: str, identity: str) -> Response:
         try:
             info = self.vault.get_secret(name)
         except VaultError as exc:
@@ -392,9 +418,9 @@ class App:
                     f'({esc(status.detail)}) at {esc(status.at)}</p>'
                 )
             inner += "</div>"
-        return html_response(page(info.name, inner, csrf=csrf, user=self.config.auth_user))
+        return html_response(page(info.name, inner, csrf=csrf, user=identity))
 
-    def _value_page(self, req: Request, name: str, csrf: str) -> Response:
+    def _value_page(self, req: Request, name: str, csrf: str, identity: str) -> Response:
         try:
             info = self.vault.get_secret(name)
         except VaultError as exc:
@@ -433,7 +459,7 @@ class App:
             f"{shown}"
             f'<p><a href="/secrets/{quoted}/value?download=1">Download latest</a></p></div>'
         )
-        return html_response(page(f"{name} — value", inner, csrf=csrf, user=self.config.auth_user))
+        return html_response(page(f"{name} — value", inner, csrf=csrf, user=identity))
 
     # ---------- mutations ----------
 
@@ -509,7 +535,7 @@ class App:
     def _dispatch(self, req: Request) -> Response:
         session = self._session(req)
         initial_csrf = (
-            csrf_token(self.config.session_secret, session[1]) if session is not None else None
+            csrf_token(self.config.session_secret, session.nonce) if session is not None else None
         )
         if len(req.body) > self.config.max_upload_bytes + MAX_FORM_OVERHEAD:
             return self._error(413, "Too large", "The request is too large.", csrf=initial_csrf)
@@ -520,19 +546,30 @@ class App:
             return text_response("ok\n")
 
         if req.path == "/login":
-            if req.method == "GET":
-                if session is not None:
-                    return redirect("/")
-                return self._login_page()
-            if req.method == "POST":
-                return self._login(req)
-            return text_response("method not allowed\n", 405)
+            if req.method != "GET":
+                return text_response("method not allowed\n", 405)
+            if session is not None:
+                return redirect("/")
+            return self._login_page()
+
+        if req.path == "/auth/login":
+            if req.method != "GET":
+                return text_response("method not allowed\n", 405)
+            if session is not None:
+                return redirect("/")
+            return self._start_login(req)
+
+        if req.path == "/auth/callback":
+            if req.method != "GET":
+                return text_response("method not allowed\n", 405)
+            return self._callback(req)
 
         if session is None:
             if req.method == "GET":
                 return redirect("/login")
             return text_response("authentication required\n", 401)
-        _, nonce = session
+        nonce = session.nonce
+        identity = session.identity
         csrf = initial_csrf or ""
 
         if req.method == "POST":
@@ -547,7 +584,7 @@ class App:
 
         path = req.path.rstrip("/") or "/"
         if path == "/" and req.method == "GET":
-            return self._list_page(req, csrf)
+            return self._list_page(req, csrf, identity)
         if path == "/logout" and req.method == "POST":
             response = redirect("/login")
             response.headers["Set-Cookie"] = self._clear_cookie()
@@ -558,34 +595,57 @@ class App:
             if not self.config.name_allowed(name):
                 return self._error(400, "Invalid input", "That secret name is not allowed.", csrf=csrf)
             if len(parts) == 2 and req.method == "GET":
-                return self._detail_page(req, name, csrf)
+                return self._detail_page(req, name, csrf, identity)
             if len(parts) == 3 and parts[2] == "versions" and req.method == "POST":
                 return self._add_version(req, name, fields, files, csrf)
             if len(parts) == 3 and parts[2] == "value" and req.method == "GET":
-                return self._value_page(req, name, csrf)
+                return self._value_page(req, name, csrf, identity)
         if path == "/secrets" and req.method == "POST":
             return self._create(req, fields, files, csrf)
         return self._error(404, "Not found", "No such page.", csrf=csrf)
 
-    def _login(self, req: Request) -> Response:
+    def _start_login(self, req: Request) -> Response:
+        token, state = new_oauth_state(self.config.session_secret, 600, req.now)
         try:
-            fields, _ = parse_form(req.headers.get("content-type", ""), req.body)
-        except ValueError:
-            return self._error(400, "Invalid input", "The form could not be read.")
-        if not self.limiter.allowed(req.client_ip, req.now):
-            return html_response(page("Log in", '<div class="card err">Too many attempts. Try again later.</div>'), 429)
-        username = fields.get("username", "").strip()
-        password = fields.get("password", "")
-        if username == self.config.auth_user and verify_password(password, self.config.auth_password_hash):
-            self.limiter.reset(req.client_ip)
-            token, _ = new_session(self.config.session_secret, self.config.session_ttl_seconds, req.now)
-            response = redirect("/")
-            response.headers["Set-Cookie"] = self._session_cookie(
-                token, self.config.session_ttl_seconds
+            url = self.oidc.authorization_url(
+                state.state, state.nonce, pkce_challenge(state.code_verifier)
             )
-            return response
-        self.limiter.record_failure(req.client_ip, req.now)
-        return self._login_page("Incorrect username or password.", 401)
+        except OidcError as exc:
+            log.warning("oidc start failed %s", exc.code)
+            return self._error(502, "Sign-in unavailable", "Oracle sign-in could not be started.")
+        response = Response(302, b"", {"Location": url})
+        response.headers["Set-Cookie"] = self._oauth_cookie(token, 600)
+        return response
+
+    def _callback(self, req: Request) -> Response:
+        cookie = cookie_value(req.headers, OAUTH_COOKIE_NAME)
+        state = parse_oauth_state(self.config.session_secret, cookie or "", req.now)
+        if state is None:
+            return self._error(400, "Sign-in failed", "The sign-in state is missing or expired.")
+        if self._query_one(req, "error"):
+            log.warning("oidc provider returned an error")
+            return self._error(401, "Sign-in failed", "Oracle sign-in was cancelled or refused.")
+        code = self._query_one(req, "code")
+        returned_state = self._query_one(req, "state")
+        if not code or not returned_state or not hmac.compare_digest(returned_state, state.state):
+            return self._error(400, "Sign-in failed", "The sign-in response did not match the request.")
+        try:
+            claims = self.oidc.exchange_code(code, state.code_verifier, state.nonce)
+            identity = identity_from_claims(claims, self.config.oidc_allowed_users)
+        except OidcIdentityNotAllowed:
+            return self._error(403, "Not allowed", "That Oracle identity is not allowed to use this console.")
+        except OidcError as exc:
+            log.warning("oidc callback failed %s", exc.code)
+            return self._error(502, "Sign-in failed", "Oracle sign-in could not be completed.")
+        token, _ = new_session(
+            self.config.session_secret, self.config.session_ttl_seconds, identity, req.now
+        )
+        response = redirect("/")
+        response.headers["Set-Cookie"] = [
+            self._session_cookie(token, self.config.session_ttl_seconds),
+            self._clear_oauth_cookie(),
+        ]
+        return response
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -622,7 +682,11 @@ class Handler(BaseHTTPRequestHandler):
         response = app.handle(request)
         self.send_response(response.status)
         for key, value in response.headers.items():
-            self.send_header(key, value)
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    self.send_header(key, item)
+            else:
+                self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD" and response.body:
             self.wfile.write(response.body)
@@ -638,6 +702,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         log.info("%s %s", self.client_address[0], fmt % args)
+
+    def log_request(self, code="-", size="-") -> None:  # noqa: A003
+        # Never log the query string: /auth/callback carries the one-time code and state.
+        path = urllib.parse.urlsplit(getattr(self, "path", "")).path
+        log.info("%s %s %s -> %s", self.client_address[0], getattr(self, "command", "?"), path, code)
 
 
 def make_server(host: str, port: int, app: App) -> ThreadingHTTPServer:

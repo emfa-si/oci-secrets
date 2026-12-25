@@ -7,8 +7,8 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from oci_secrets.auth import hash_password
 from oci_secrets.config import Config, load_config
+from oci_secrets.oidc import OidcError
 from oci_secrets.k8s import MANAGED_LABEL, MANAGED_VALUE, KubeConflict, KubeError
 from oci_secrets.vault import SecretInfo, VersionInfo, VaultClient, VaultError
 
@@ -128,21 +128,63 @@ class RecordingKube:
             existing["annotations"].update(annotations)
 
 
-PASSWORD = "correct horse battery staple"
+ALLOWED_USER = "pr-fra-usr-dionis"
+
+
+class FakeOidc:
+    """Fake OIDC interaction: records params and returns configurable claims."""
+
+    def __init__(self, claims=None, start_error=None, exchange_error=None):
+        self.claims = claims or {
+            "sub": "ocid1.user.test.sub",
+            "email": "javi@legido.com",
+            "user_name": ALLOWED_USER,
+            "preferred_username": ALLOWED_USER,
+            "nonce": "",
+        }
+        self.start_error = start_error
+        self.exchange_error = exchange_error
+        self.last_state = None
+        self.last_nonce = None
+        self.last_challenge = None
+        self.last_code = None
+        self.last_verifier = None
+
+    def authorization_url(self, state, nonce, code_challenge):
+        if self.start_error:
+            raise self.start_error
+        self.last_state = state
+        self.last_nonce = nonce
+        self.last_challenge = code_challenge
+        return (
+            "https://idcs.example.test/oauth2/v1/authorize?"
+            f"state={state}&nonce={nonce}&code_challenge={code_challenge}"
+        )
+
+    def exchange_code(self, code, code_verifier, nonce):
+        if self.exchange_error:
+            raise self.exchange_error
+        self.last_code = code
+        self.last_verifier = code_verifier
+        claims = dict(self.claims)
+        claims["nonce"] = nonce
+        if code != "good-code":
+            raise OidcError("TokenExchangeFailed")
+        return claims
 
 
 def base_env(tmpdir: Path) -> Dict[str, str]:
     key_file = tmpdir / "oci_key.pem"
     key_file.write_text("-----BEGIN PRIVATE KEY-----\ntest-only\n-----END PRIVATE KEY-----\n")
     return {
-        "AUTH_USER": "javier",
-        "AUTH_PASSWORD_HASH": hash_password(PASSWORD, n=1024, r=8, p=1, salt=b"0123456789abcdef"),
         "SESSION_SECRET": "s" * 48,
         "SESSION_TTL_SECONDS": "43200",
         "COOKIE_SECURE": "false",
-        "LOGIN_MAX_FAILURES": "3",
-        "LOGIN_WINDOW_SECONDS": "300",
         "BIND_ADDRESS": "127.0.0.1",
+        "OIDC_ISSUER": "https://idcs.example.test",
+        "OIDC_CLIENT_ID": "oci-secrets-test-client",
+        "OIDC_REDIRECT_URI": "https://oci-secrets.private.emfa.si/auth/callback",
+        "OIDC_ALLOWED_USERS": f"{ALLOWED_USER},javi@legido.com",
         "PORT": "8080",
         "MAX_UPLOAD_BYTES": "4096",
         "SECRET_NAME_PATTERN": r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$",
