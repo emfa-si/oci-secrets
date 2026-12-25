@@ -222,7 +222,7 @@ class Mirror:
                 except Exception as exc:  # noqa: BLE001 - keep the reconciler alive
                     log.warning("mirror reconcile failed %s", type(exc).__name__)
 
-        self._thread = threading.Thread(target=loop, name="oci-secrets-mirror", daemon=True)
+        self._thread = threading.Thread(target=loop, name="secrets-mirror", daemon=True)
         self._thread.start()
 
     def stop_background(self) -> None:

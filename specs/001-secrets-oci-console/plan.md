@@ -10,8 +10,8 @@ through Oracle Identity Domain OIDC SSO (authorization code + PKCE, ID-token JWK
 allowlist, signed session cookie), writes text or uploaded file bytes as new secrets and
 new versions, reveals and downloads values on demand, and mirrors every saved secret into
 Kubernetes Secrets in k3s (configured namespace plus optional explicit targets).
-Deployment is proposed as `apps/corp-oci-secrets` in `arch-k3s` at
-`https://oci-secrets.private.emfa.si` (WireGuard only); the OCI IAM identity and the two T1-P
+Deployment is proposed as `apps/corp-secrets` in `arch-k3s` at
+`https://secrets.private.emfa.si` (WireGuard only); the OCI IAM identity and the two T1-P
 Secrets are a task for Dionis.
 
 ## Technical Context
@@ -30,7 +30,7 @@ encrypted at rest). No PVC and no local state beyond in-memory mirror status.
 ephemeral local port with fake vault/Kubernetes clients; OCI SDK wrapper tested with injected fake
 clients; Kubernetes HTTP client tested against a local stub server.
 
-**Target Platform**: Linux arm64 container in k3s (`corp-oci-secrets`), behind Traefik TLS.
+**Target Platform**: Linux arm64 container in k3s (`corp-secrets`), behind Traefik TLS.
 
 **Project Type**: Web service (single project).
 
@@ -109,17 +109,17 @@ and `mirror.py`.
   except none needed; Python needs no writable path).
 - **k3s mirror**: optional `K8S_MIRROR_NAMESPACE` mirrors all vault secrets under the same name;
   `K8S_SYNC_TARGETS` adds explicit mappings. Safety: only update Secrets labelled
-  `emfa.si/managed-by: oci-secrets`; never delete. Mirror failures are reported, never fatal to the
+  `emfa.si/managed-by: secrets`; never delete. Mirror failures are reported, never fatal to the
   vault write.
 - **Errors**: map OCI 404/409/401/403/5xx and Kubernetes errors to static messages; log only
   method, route, status and exception class; no content or token in logs.
-- **Deployment**: arch-k3s patch adds `apps/corp-oci-secrets` (namespace, SA, RBAC for its own
+- **Deployment**: arch-k3s patch adds `apps/corp-secrets` (namespace, SA, RBAC for its own
   mirror namespace, deployment, service, TLSOption for mTLS, certificate, ingressroute with
   `vpn-only` middleware, netpol), `apps/kustomization.yaml` and the `docs/hostnames.md` row.
-  Live T1-P objects created by Dionis: `corp-oci-secrets-protected-oidc` (Oracle Identity Domain
+  Live T1-P objects created by Dionis: `corp-secrets-protected-oidc` (Oracle Identity Domain
   OIDC issuer/client id/allowlist, `SESSION_SECRET`, optional client secret),
-  `corp-oci-secrets-protected-oci` (OCI API key + identifiers) and
-  `corp-oci-secrets-client-ca` (public Dionis Mobile CA certificate for mTLS).
+  `corp-secrets-protected-oci` (OCI API key + identifiers) and
+  `corp-secrets-client-ca` (public Dionis Mobile CA certificate for mTLS).
 
 ## Complexity Tracking
 

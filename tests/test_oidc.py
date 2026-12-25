@@ -80,7 +80,7 @@ class OidcUnitTests(unittest.TestCase):
         client = OidcClient(
             issuer="https://idcs.example.test",
             client_id="client-1",
-            redirect_uri="https://oci-secrets.private.emfa.si/auth/callback",
+            redirect_uri="https://secrets.private.emfa.si/auth/callback",
             metadata={
                 "authorization_endpoint": "https://idcs.example.test/oauth2/v1/authorize?tenant=t1",
                 "token_endpoint": "https://idcs.example.test/oauth2/v1/token",
@@ -96,7 +96,7 @@ class OidcUnitTests(unittest.TestCase):
         self.assertEqual(query["response_type"], ["code"])
         self.assertEqual(query["client_id"], ["client-1"])
         self.assertEqual(
-            query["redirect_uri"], ["https://oci-secrets.private.emfa.si/auth/callback"]
+            query["redirect_uri"], ["https://secrets.private.emfa.si/auth/callback"]
         )
         self.assertEqual(query["state"], ["state-1"])
         self.assertEqual(query["nonce"], ["nonce-1"])
@@ -190,6 +190,37 @@ class OidcUnitTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_exchange_code_auto_falls_back_from_basic_to_post(self):
+        def token_stub(handler, body):
+            if "Authorization" in handler.headers:
+                return 401, {"error": "invalid_client"}
+            return 200, {"id_token": "fake-id-token"}
+
+        server, base, state = start_stub({"/token": token_stub})
+        try:
+            client = OidcClient(
+                issuer=base,
+                client_id="cid",
+                client_secret="shh-secret",
+                redirect_uri="https://app.example.test/auth/callback",
+                metadata={
+                    "authorization_endpoint": base + "/auth",
+                    "token_endpoint": base + "/token",
+                    "jwks_uri": base + "/jwks",
+                    "issuer": base,
+                },
+            )
+            client.validate_id_token = lambda token, nonce: {"sub": "s"}
+            claims = client.exchange_code("code-1", "verifier", "nonce")
+            self.assertEqual(claims["sub"], "s")
+            posts = [req for req in state["requests"] if req[0] == "POST"]
+            self.assertEqual(len(posts), 2)
+            self.assertIn("Authorization", posts[0][2])
+            self.assertIn("client_secret=shh-secret", posts[1][3])
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_exchange_code_http_error_is_mapped_without_body_leak(self):
         def token_stub(_handler, _body):
             return 401, {"error": "invalid_grant", "detail": "SECRET-CODE-VALUE"}
@@ -210,6 +241,8 @@ class OidcUnitTests(unittest.TestCase):
             with self.assertRaises(OidcError) as ctx:
                 client.exchange_code("code-1", "verifier", "nonce")
             self.assertEqual(ctx.exception.code, "TokenExchangeFailed")
+            self.assertEqual(ctx.exception.provider_error, "invalid_grant")
+            self.assertEqual(ctx.exception.safe_detail(), "TokenExchangeFailed:invalid_grant")
             self.assertNotIn("SECRET-CODE-VALUE", str(ctx.exception))
         finally:
             server.shutdown()
@@ -290,11 +323,20 @@ class OidcUnitTests(unittest.TestCase):
                 "nonce-1",
             )
         wrong_iss = dict(base_claims, iss="https://other.example.test")
-        with self.assertRaises(OidcError):
+        with self.assertRaises(OidcError) as ctx:
             client.validate_id_token(
                 jwt.encode(wrong_iss, pem, algorithm="RS256", headers={"kid": "key-1"}),
                 "nonce-1",
             )
+        self.assertEqual(ctx.exception.code, "InvalidIssuer")
+        slash_iss = dict(base_claims, iss=issuer + "/")
+        self.assertEqual(
+            client.validate_id_token(
+                jwt.encode(slash_iss, pem, algorithm="RS256", headers={"kid": "key-1"}),
+                "nonce-1",
+            )["sub"],
+            "ocid1.user.test",
+        )
         with self.assertRaises(OidcError) as ctx:
             client.validate_id_token(
                 jwt.encode(base_claims, pem, algorithm="RS256", headers={"kid": "unknown"}),

@@ -19,7 +19,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.oci_region, "eu-frankfurt-1")
         self.assertEqual(cfg.port, 8080)
         self.assertEqual(cfg.oidc_issuer, "https://idcs.example.test")
-        self.assertEqual(cfg.oidc_client_id, "oci-secrets-test-client")
+        self.assertEqual(cfg.oidc_client_id, "secrets-test-client")
         self.assertEqual(
             cfg.oidc_allowed_users, ["pr-fra-usr-dionis", "javi@legido.com"]
         )
@@ -99,7 +99,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_targets_parse_and_validate(self):
         targets = parse_targets(
-            '[{"secret":"pr-sec-a","namespace":"corp-oci-secrets","name":"mirror-a",'
+            '[{"secret":"pr-sec-a","namespace":"corp-secrets","name":"mirror-a",'
             '"key":"value","labels":{"emfa.si/tier":"t1p"}}]'
         )
         self.assertEqual(len(targets), 1)
@@ -120,10 +120,10 @@ class ConfigTests(unittest.TestCase):
     def test_name_and_value_rules(self):
         cfg = make_config(
             self.tmpdir,
-            K8S_MIRROR_NAMESPACE="corp-oci-secrets",
+            K8S_MIRROR_NAMESPACE="corp-secrets",
             ALLOWED_SECRET_PREFIX="pr-sec-",
         )
-        self.assertEqual(cfg.k8s_mirror_namespace, "corp-oci-secrets")
+        self.assertEqual(cfg.k8s_mirror_namespace, "corp-secrets")
         self.assertTrue(cfg.name_allowed("pr-sec-dionis-test"))
         self.assertFalse(cfg.name_allowed("other-name"))
         self.assertFalse(cfg.name_allowed("bad/name"))

@@ -32,11 +32,11 @@
 
 - [x] T018 Rewrite `README.md` per STD-04 with map, quickstart, architecture, environment table, deployment link and what does not live here.
 - [x] T019 Add `CHANGELOG.md` entry for the feature.
-- [x] T020 Create `/workspace/proposals/2026-12-25-oci-secrets/` with `arch-k3s` patch (`apps/corp-oci-secrets/`, hostnames row, kustomization), proposal README, and the exact Dionis cloud task text.
+- [x] T020 Create `/workspace/proposals/2026-12-25-oci-secrets/` with `arch-k3s` patch (`apps/corp-secrets/`, hostnames row, kustomization), proposal README, and the exact Dionis cloud task text.
 - [x] T021 Create the `emfa-si/tasks` issue assigned to Dionis (then updated to `#60`) for the PROD OCI IAM identity, Oracle Identity Domain OIDC app, T1-P Secrets, CA Secret and arch-k3s patch.
 - [x] T024 Replace local password authentication with Oracle Identity Domain OIDC SSO (public PKCE client preferred, allowlist, ID-token verification) and update task `#60` accordingly; no user password/hash is stored by the service.
 - [x] T022 Run `make test`, verify all green; record verification and what could not be verified locally in the task/PR.
-- [x] T023 Add the mTLS double control to the arch-k3s proposal: TLSOption `oci-secrets-mtls` with `RequireAndVerifyClientCert` and CA Secret `corp-oci-secrets-client-ca` (`ca.crt`), wired to the IngressRoute. The phone identity is reused; operator extracts only the public CA certificate from the mini `dionis-home`.
+- [x] T023 Add the mTLS double control to the arch-k3s proposal: TLSOption `secrets-mtls` with `RequireAndVerifyClientCert` and CA Secret `corp-secrets-client-ca` (`ca.crt`), wired to the IngressRoute. The phone identity is reused; operator extracts only the public CA certificate from the mini `dionis-home`.
 
 ## Dependencies
 

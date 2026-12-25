@@ -16,7 +16,7 @@ using the instance principal; `arch-k3s:CONSTITUTION.md` withdrew that shape (ol
 Docker, no instance principal from a pod, row 13).
 
 The founder now wants the write and read path in the same repository: a small web console,
-reachable only over the WireGuard VPN at `https://oci-secrets.private.emfa.si`, that talks to the
+reachable only over the WireGuard VPN at `https://secrets.private.emfa.si`, that talks to the
 PROD hand-off vault `pr-vau-dionis` (tenancy `emfasi-prod`, region `eu-frankfurt-1`, compartment
 `fra11-cmp-k3s`) and mirrors saved secrets into Kubernetes Secrets in k3s.
 
@@ -68,10 +68,10 @@ returns the exact bytes, version selection works, and unauthenticated requests a
 ### User Story 3 - Persist added secrets in k3s (Priority: P2)
 
 When a secret is so written, the service mirrors its current version into a Kubernetes Secret in
-the configured mirror namespace (`corp-oci-secrets` in the deployment) under the same name with
+the configured mirror namespace (`corp-secrets` in the deployment) under the same name with
 key `value`; optional explicit targets can name another namespace, Secret name and key.
 A periodic reconcile repeats the mirror so drift or an earlier failure converges. A pre-existing
-Secret that is not labelled `emfa.si/managed-by: oci-secrets` is never overwritten.
+Secret that is not labelled `emfa.si/managed-by: secrets` is never overwritten.
 
 **Why this priority**: The founder asked that added secrets persist in k3s.
 
@@ -87,7 +87,7 @@ managed-label protection, and reconcile of a target whose Secret is missing.
 
 ### User Story 4 - Safe SSO access from the VPN (Priority: P2)
 
-The route is private (`oci-secrets.private.emfa.si`), carries the `vpn-only` middleware, requires
+The route is private (`secrets.private.emfa.si`), carries the `vpn-only` middleware, requires
 the existing Dionis Mobile client certificate, and uses a DNS-01 certificate. Login is OIDC
 authorization-code + PKCE against the **Oracle Identity Domain**: no user password, hash or user
 database is stored in the application. The ID token is verified against the provider JWKS
@@ -137,19 +137,19 @@ route.
 - **FR-006**: It MUST accept either pasted text (UTF-8) or one uploaded file for the value; reject both or neither; reject values over `MAX_UPLOAD_BYTES` (default 1048576).
 - **FR-007**: It MUST NOT log, echo back after submission, or include secret values in list or error responses; only the explicit reveal/download responses return the bytes.
 - **FR-008**: The list and create forms MUST be usable on a phone with no JavaScript; HTML carries a viewport meta tag and the form controls are single-column.
-- **FR-009**: Authentication MUST be OIDC SSO against the Oracle Identity Domain using Authorization Code + PKCE (S256): `GET /login` offers **Sign in with Oracle**; `GET /auth/login` sets a signed short-lived state/nonce/verifier cookie and redirects to the configured authorization endpoint with `state`, `nonce` and `code_challenge`; `GET /auth/callback` verifies the state cookie, exchanges the code at the token endpoint (public client PKCE by default; optional confidential client secret via `OIDC_TOKEN_AUTH_METHOD`), validates the ID token RFC 7636/7519 (JWKS signature, `iss`, `aud`, `exp`, `nonce`) and enforces `OIDC_ALLOWED_USERS` across `email`, `preferred_username`, `user_name`, `upn` or `sub`. No password, password hash or user database may exist in the application.
+- **FR-009**: Authentication MUST be OIDC SSO against the Oracle Identity Domain using Authorization Code + PKCE (S256): `GET /login` and unauthenticated pages redirect straight to `GET /auth/login` (no custom login form); `GET /auth/login` sets a signed short-lived state/nonce/verifier cookie and redirects to the configured Oracle authorization endpoint with `state`, `nonce` and `code_challenge`; `GET /auth/callback` verifies the state cookie, exchanges the code at the token endpoint (public client PKCE by default; optional confidential client secret via `OIDC_TOKEN_AUTH_METHOD`), validates the ID token RFC 7636/7519 (JWKS signature, `iss`, `aud`, `exp`, `nonce`) and enforces `OIDC_ALLOWED_USERS` across `email`, `preferred_username`, `user_name`, `upn` or `sub`. No password, password hash or user database may exist in the application.
 - **FR-010**: On successful SSO the service MUST issue a signed session cookie (`SESSION_SECRET`, minimum 32 characters) containing the Oracle identity, with `SESSION_TTL_SECONDS` (default 43200), `HttpOnly`, `SameSite=Lax`, and `Secure` unless `COOKIE_SECURE=false`. OAuth state cookies MUST expire after 600 seconds and the callback query (`code`, `state`) MUST NOT be written to logs.
 - **FR-011**: All authenticated POSTs MUST require a CSRF token derived from the session; missing or mismatched token returns 403 and makes no vault or Kubernetes call.
 - **FR-012**: `GET /healthz` MUST answer 200 `ok` without authentication; every other route requires a session.
 - **FR-013**: Responses MUST include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Content-Security-Policy`, and `Cache-Control: no-store` on authenticated pages.
-- **FR-014**: If `K8S_MIRROR_NAMESPACE` is set, every vault secret is mirrored there under the same name, key `value`, label `emfa.si/managed-by: oci-secrets`, annotation `emfa.si/rotated-at` (UTC date), and optional target labels; `K8S_SYNC_TARGETS` JSON may add explicit `{secret, namespace, name, key}` targets.
+- **FR-014**: If `K8S_MIRROR_NAMESPACE` is set, every vault secret is mirrored there under the same name, key `value`, label `emfa.si/managed-by: secrets`, annotation `emfa.si/rotated-at` (UTC date), and optional target labels; `K8S_SYNC_TARGETS` JSON may add explicit `{secret, namespace, name, key}` targets.
 - **FR-015**: Mirroring MUST create the Secret if absent, update it if it already carries the managed label, refuse (and report) if it exists without that label, and never delete a Secret.
 - **FR-016**: A successful vault write MUST trigger a mirror of that secret immediately; a background loop MUST reconcile all configured mirror targets every `K8S_SYNC_INTERVAL_SECONDS` (default 300, minimum 30).
 - **FR-017**: A mirror failure MUST NOT undo or mask a successful vault write; the UI reports the warning and the mirror status for the secret.
 - **FR-018**: All configuration MUST come from environment variables, documented in `.env.example`, with no secret values committed; `SECRET_NAME_PATTERN` (default `^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`) and `ALLOWED_SECRET_PREFIX` (default empty) are configurable.
 - **FR-019**: The repository MUST ship a test suite run by `make test`, a `make run` target, and a Dockerfile buildable for `linux/arm64`; CI MUST run the same `make test`.
-- **FR-020**: The deployment MUST be proposed for namespace `corp-oci-secrets` at `oci-secrets.private.emfa.si` with the `vpn-only` middleware, DNS-01 certificate, Pod Security restricted and a default-deny network policy; deployment requires the Dionis task for the PROD OCI identity and the two T1-P Secrets.
-- **FR-021**: The IngressRoute MUST also require a TLS client certificate verified against the existing Dionis Mobile CA (`TLSOption` with `RequireAndVerifyClientCert`, CA certificate in Secret `corp-oci-secrets-client-ca` under `ca.crt`), so the iPhone's existing `dionis-mobile-client-iphone` identity is accepted and a client without it fails the TLS handshake while the VPN restriction remains. The CA private key and the phone's client private key MUST NOT be copied into the cluster, Git or a transcript.
+- **FR-020**: The deployment MUST be proposed for namespace `corp-secrets` at `secrets.private.emfa.si` with the `vpn-only` middleware, DNS-01 certificate, Pod Security restricted and a default-deny network policy; deployment requires the Dionis task for the PROD OCI identity and the two T1-P Secrets.
+- **FR-021**: The IngressRoute MUST also require a TLS client certificate verified against the existing Dionis Mobile CA (`TLSOption` with `RequireAndVerifyClientCert`, CA certificate in Secret `corp-secrets-client-ca` under `ca.crt`), so the iPhone's existing `dionis-mobile-client-iphone` identity is accepted and a client without it fails the TLS handshake while the VPN restriction remains. The CA private key and the phone's client private key MUST NOT be copied into the cluster, Git or a transcript.
 
 ### Key Entities
 
