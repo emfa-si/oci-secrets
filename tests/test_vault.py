@@ -180,6 +180,28 @@ class OciVaultClientTests(unittest.TestCase):
         ]
         self.assertIn("2", pages)
 
+    def test_list_enriches_summary_with_get_secret_version(self):
+        client, vaults, _ = make_client()
+        vaults.items["s1"] = SimpleNamespace(
+            id="s1", secret_name="active", description="from summary", lifecycle_state="ACTIVE",
+            current_version_number=None, vault_id="ocid1.vault.test", time_created=None,
+        )
+        full = SimpleNamespace(
+            id="s1", secret_name="active", description="from full", lifecycle_state="ACTIVE",
+            current_version_number=7, vault_id="ocid1.vault.test", time_created=None,
+        )
+        real_get = vaults.get_secret
+        vaults.get_secret = lambda secret_id: SimpleNamespace(data=full)
+        try:
+            listed = client.list_secrets()
+            self.assertEqual(listed[0].current_version_number, 7)
+            self.assertEqual(listed[0].description, "from full")
+            # get_secret(name) also returns the full object
+            found = client.get_secret("active")
+            self.assertEqual(found.current_version_number, 7)
+        finally:
+            vaults.get_secret = real_get
+
     def test_list_filters_inactive_and_other_vault(self):
         client, vaults, _ = make_client()
         vaults.items["a"] = SimpleNamespace(

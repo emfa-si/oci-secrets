@@ -80,6 +80,8 @@ class OidcClient:
         discovery_url: Optional[str] = None,
         token_auth_method: str = "auto",
         algorithms: str = DEFAULT_ALGORITHMS,
+        prompt: str = "login",
+        max_age: Optional[int] = None,
         timeout_seconds: int = 10,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
@@ -94,6 +96,8 @@ class OidcClient:
         self._discovery_url = discovery_url or f"{self.issuer}/.well-known/openid-configuration"
         self._token_auth_method = token_auth_method or "auto"
         self._algorithms = [item.strip() for item in algorithms.split(",") if item.strip()]
+        self._prompt = prompt or ""
+        self._max_age = max_age
         if not self._algorithms:
             self._algorithms = [DEFAULT_ALGORITHMS]
         self._timeout = timeout_seconds
@@ -119,6 +123,8 @@ class OidcClient:
             discovery_url=cfg.oidc_discovery_url,
             token_auth_method=cfg.oidc_token_auth_method,
             algorithms=cfg.oidc_algorithms,
+            prompt=cfg.oidc_prompt,
+            max_age=cfg.oidc_max_age,
         )
 
     # ---------- HTTP helpers ----------
@@ -245,6 +251,10 @@ class OidcClient:
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
         }
+        if self._prompt:
+            params["prompt"] = self._prompt
+        if self._max_age is not None:
+            params["max_age"] = str(self._max_age)
         return _with_query(metadata["authorization_endpoint"], params)
 
     def _token_methods(self) -> List[str]:

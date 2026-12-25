@@ -53,6 +53,8 @@ class Config:
     oidc_discovery_url: Optional[str]
     oidc_token_auth_method: str
     oidc_algorithms: str
+    oidc_prompt: str
+    oidc_max_age: Optional[int]
 
     oci_region: str
     oci_tenancy_ocid: str
@@ -182,6 +184,20 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     for algorithm in (item.strip() for item in oidc_algorithms.split(",")):
         if algorithm not in ("RS256", "RS384", "RS512", "ES256", "ES384", "ES512"):
             raise ConfigError("OIDC_ALGORITHMS lists an unsupported signing algorithm")
+    oidc_prompt = env.get("OIDC_PROMPT", "login").strip()
+    allowed_prompt = {"", "none", "login", "consent", "select_account"}
+    for item in oidc_prompt.split():
+        if item not in allowed_prompt or item == "":
+            raise ConfigError("OIDC_PROMPT must be login, none, consent, select_account or empty")
+    oidc_max_age_raw = env.get("OIDC_MAX_AGE", "").strip()
+    oidc_max_age = None
+    if oidc_max_age_raw:
+        try:
+            oidc_max_age = int(oidc_max_age_raw)
+        except ValueError:
+            raise ConfigError("OIDC_MAX_AGE must be an integer") from None
+        if oidc_max_age < 0:
+            raise ConfigError("OIDC_MAX_AGE must be >= 0")
 
     pattern = env.get("SECRET_NAME_PATTERN", DEFAULT_NAME_PATTERN).strip() or DEFAULT_NAME_PATTERN
     try:
@@ -227,6 +243,8 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
         oidc_discovery_url=env.get("OIDC_DISCOVERY_URL", "").strip() or None,
         oidc_token_auth_method=oidc_token_auth_method,
         oidc_algorithms=oidc_algorithms,
+        oidc_prompt=oidc_prompt,
+        oidc_max_age=oidc_max_age,
         oci_region=env.get("OCI_REGION", "eu-frankfurt-1").strip() or "eu-frankfurt-1",
         oci_tenancy_ocid=_required(env, "OCI_TENANCY_OCID"),
         oci_user_ocid=_required(env, "OCI_USER_OCID"),

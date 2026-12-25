@@ -103,6 +103,40 @@ class OidcUnitTests(unittest.TestCase):
         self.assertEqual(query["code_challenge"], ["challenge-1"])
         self.assertEqual(query["code_challenge_method"], ["S256"])
         self.assertEqual(query["scope"], ["openid profile email"])
+        self.assertEqual(query["prompt"], ["login"])
+        self.assertNotIn("max_age", query)
+
+    def test_authorization_prompt_and_max_age_configurable(self):
+        base_metadata = {
+            "authorization_endpoint": "https://idp.example.test/auth",
+            "token_endpoint": "https://idp.example.test/token",
+            "jwks_uri": "https://idp.example.test/jwks",
+            "issuer": "https://idp.example.test",
+        }
+        client = OidcClient(
+            issuer="https://idp.example.test",
+            client_id="cid",
+            redirect_uri="https://app.example.test/auth/callback",
+            metadata=base_metadata,
+            prompt="login consent",
+            max_age=0,
+        )
+        query = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(client.authorization_url("s", "n", "c")).query
+        )
+        self.assertEqual(query["prompt"], ["login consent"])
+        self.assertEqual(query["max_age"], ["0"])
+        no_prompt = OidcClient(
+            issuer="https://idp.example.test",
+            client_id="cid",
+            redirect_uri="https://app.example.test/auth/callback",
+            metadata=base_metadata,
+            prompt="",
+        )
+        query2 = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(no_prompt.authorization_url("s", "n", "c")).query
+        )
+        self.assertNotIn("prompt", query2)
 
     def test_discovery_populates_endpoints(self):
         def discovery(_handler):
