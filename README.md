@@ -1,5 +1,11 @@
 # oci-secrets — PROD OCI Vault console and k3s secret mirror
 
+> **Retired 2026-12-25.** This service has no deployment target. The founder retired the k3s
+> `corp-secrets` console, its OCI vault path and the `secrets.private.emfa.si` route; a secret
+> now goes from the phone to the Mini intake on the Dionis Mobile gateway
+> (`emfa-si/arch-k3s:docs/discussions/2026-12-25-secrets-mini-intake-only.md`). This repository
+> is kept as an archived record; nothing in the estate builds or deploys it.
+
 Classification: Public
 
 A small web console to list, write and read secrets in the PROD OCI Vault (`pr-vau-dionis`, tenancy `emfasi-prod`, `eu-frankfurt-1`) from a phone on the WireGuard VPN, authenticated by Oracle Identity Domain SSO (OIDC, no password stored by the app), and to mirror saved secrets into Kubernetes Secrets in k3s. It holds no secret values in Git; the vault is the store and the cluster Secrets are copies.
